@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "FocusAI Browser Context",
+  "version": "0.1.0",
+  "description": "Share only the active Chrome tab's domain with local FocusAI.",
+  "permissions": ["tabs", "storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1:5000/*"],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "action": {
+    "default_title": "FocusAI Browser Context",
+    "default_popup": "popup.html"
+  }
+}

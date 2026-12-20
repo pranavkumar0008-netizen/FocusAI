@@ -40,25 +40,13 @@ import {
   parseDataExport,
 } from "./dataExport.js";
 import { fetchDashboardJson } from "./dashboardApi.js";
-
-function getLocalSpeechRecognitionConstructor() {
-  if (typeof window === "undefined") {
-    return null;
-  }
-
-  const SpeechRecognition =
-    window.SpeechRecognition || window.webkitSpeechRecognition;
-
-  if (
-    !SpeechRecognition ||
-    !SpeechRecognition.prototype ||
-    !("processLocally" in SpeechRecognition.prototype)
-  ) {
-    return null;
-  }
-
-  return SpeechRecognition;
-}
+import {
+  DEFAULT_VOICE_LANG,
+  getSpeechRecognitionInfo,
+  getVoiceErrorMessage,
+  resolveSpeechRecognitionConfig,
+  shouldFallbackToBrowserRecognition,
+} from "./voiceRecognition.js";
 
 const navigationItems = [
   { label: "Dashboard", icon: LayoutDashboard },
@@ -73,11 +61,18 @@ const navigationItems = [
 function App() {
   const [activePage, setActivePage] = useState("Dashboard");
   const [voiceSupported] = useState(() =>
-    Boolean(getLocalSpeechRecognitionConstructor())
+    Boolean(getSpeechRecognitionInfo())
   );
   const [voiceStatus, setVoiceStatus] = useState(
     voiceSupported ? "idle" : "unsupported"
   );
+  const [voiceMode, setVoiceMode] = useState(() => {
+    const info = getSpeechRecognitionInfo();
+    if (!info) {
+      return null;
+    }
+    return info.supportsLocalProcessing ? "local" : "browser";
+  });
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState([]);
   const [voiceInterimTranscript, setVoiceInterimTranscript] = useState("");
@@ -87,6 +82,7 @@ function App() {
   const [voiceAnalysisError, setVoiceAnalysisError] = useState("");
   const voiceRecognitionRef = useRef(null);
   const voiceStopRequestedRef = useRef(false);
+  const voiceStartAttemptRef = useRef(0);
   const finalizedVoiceResultsRef = useRef(new Set());
   const voiceAnalysisRequestRef = useRef(0);
   const [activity, setActivity] = useState({
@@ -203,6 +199,7 @@ function App() {
   const exportInFlightRef = useRef(false);
 
   useEffect(() => () => {
+    voiceStartAttemptRef.current += 1;
     const recognition = voiceRecognitionRef.current;
     if (recognition) {
       recognition.onstart = null;
@@ -423,121 +420,191 @@ function App() {
     return data;
   };
 
-  const startVoiceRecognition = () => {
-    const SpeechRecognition = getLocalSpeechRecognitionConstructor();
-    if (!SpeechRecognition) {
-      setVoiceStatus("unsupported");
-      setVoiceListening(false);
-      return;
+  const launchVoiceRecognition = (info, config) => {
+    const { SpeechRecognition } = info;
+    const recognition = new SpeechRecognition();
+    if (info.supportsLocalProcessing) {
+      recognition.processLocally = Boolean(config.processLocally);
     }
+    recognition.lang = config.lang || DEFAULT_VOICE_LANG;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    finalizedVoiceResultsRef.current = new Set();
+    voiceStopRequestedRef.current = false;
+    setVoiceMode(config.mode);
+    setVoiceError("");
+    setVoiceInterimTranscript("");
+    setVoiceStatus("starting");
+    voiceRecognitionRef.current = recognition;
 
-    if (voiceRecognitionRef.current) {
-      return;
-    }
+    const retryWithBrowserFallback = () => {
+      recognition.onstart = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      if (voiceRecognitionRef.current === recognition) {
+        voiceRecognitionRef.current = null;
+      }
+      try {
+        recognition.abort();
+      } catch {
+        // Ignore abort errors from a failed local session.
+      }
+      launchVoiceRecognition(info, {
+        mode: "browser",
+        processLocally: false,
+        lang: DEFAULT_VOICE_LANG,
+      });
+    };
 
-    try {
-      const recognition = new SpeechRecognition();
-      recognition.processLocally = true;
-      recognition.lang = "en-IN";
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
-      finalizedVoiceResultsRef.current = new Set();
-      voiceStopRequestedRef.current = false;
-      setVoiceError("");
-      setVoiceInterimTranscript("");
+    recognition.onstart = () => {
+      if (voiceRecognitionRef.current !== recognition) {
+        return;
+      }
+      setVoiceListening(true);
       setVoiceStatus("listening");
-      voiceRecognitionRef.current = recognition;
+    };
 
-      recognition.onstart = () => {
-        setVoiceListening(true);
-        setVoiceStatus("listening");
-      };
+    recognition.onresult = (event) => {
+      if (voiceRecognitionRef.current !== recognition) {
+        return;
+      }
+      let interimText = "";
 
-      recognition.onresult = (event) => {
-        let interimText = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        const alternative = result[0];
+        const text = alternative?.transcript?.trim();
 
-        for (let index = event.resultIndex; index < event.results.length; index += 1) {
-          const result = event.results[index];
-          const alternative = result[0];
-          const text = alternative?.transcript?.trim();
-
-          if (!text) {
-            continue;
-          }
-
-          if (result.isFinal) {
-            if (!finalizedVoiceResultsRef.current.has(index)) {
-              finalizedVoiceResultsRef.current.add(index);
-              voiceAnalysisRequestRef.current += 1;
-              setVoiceAnalysis(null);
-              setVoiceAnalysisLoading(false);
-              setVoiceAnalysisError("");
-              setVoiceTranscript((current) => [
-                ...current,
-                {
-                  text,
-                  source: "voice",
-                  timestamp: new Date().toISOString(),
-                  confidence: Number.isFinite(alternative.confidence)
-                    ? alternative.confidence
-                    : null,
-                },
-              ]);
-            }
-          } else {
-            interimText += `${interimText ? " " : ""}${text}`;
-          }
+        if (!text) {
+          continue;
         }
 
-        setVoiceInterimTranscript(interimText);
-        setVoiceStatus(interimText ? "transcribing" : "listening");
-      };
-
-      recognition.onerror = (event) => {
-        const messages = {
-          "not-allowed": "Microphone permission was denied. Allow access and try again.",
-          "service-not-allowed": "Local speech recognition is unavailable in this browser.",
-          "language-not-supported": "The local en-IN speech pack is not available in this browser.",
-          "no-speech": "No speech was detected. Press Start Listening to try again.",
-          "audio-capture": "The browser could not access a microphone.",
-        };
-        setVoiceError(
-          messages[event.error] || "Speech recognition stopped because of a browser error."
-        );
-        setVoiceStatus("error");
-        setVoiceListening(false);
-        setVoiceInterimTranscript("");
-      };
-
-      recognition.onend = () => {
-        if (voiceRecognitionRef.current === recognition) {
-          voiceRecognitionRef.current = null;
-        }
-        setVoiceListening(false);
-        setVoiceInterimTranscript("");
-        setVoiceStatus((current) => {
-          if (current === "error") {
-            return current;
+        if (result.isFinal) {
+          if (!finalizedVoiceResultsRef.current.has(index)) {
+            finalizedVoiceResultsRef.current.add(index);
+            voiceAnalysisRequestRef.current += 1;
+            setVoiceAnalysis(null);
+            setVoiceAnalysisLoading(false);
+            setVoiceAnalysisError("");
+            setVoiceTranscript((current) => [
+              ...current,
+              {
+                text,
+                source: "voice",
+                timestamp: new Date().toISOString(),
+                confidence: Number.isFinite(alternative.confidence)
+                  ? alternative.confidence
+                  : null,
+              },
+            ]);
           }
-          return voiceStopRequestedRef.current ? "idle" : "ended";
-        });
-      };
+        } else {
+          interimText += `${interimText ? " " : ""}${text}`;
+        }
+      }
 
-      recognition.start();
-    } catch {
+      setVoiceInterimTranscript(interimText);
+      setVoiceStatus(interimText ? "transcribing" : "listening");
+    };
+
+    recognition.onerror = (event) => {
+      if (voiceRecognitionRef.current !== recognition) {
+        return;
+      }
+      if (shouldFallbackToBrowserRecognition(config, event.error) && !voiceStopRequestedRef.current) {
+        retryWithBrowserFallback();
+        return;
+      }
+      if (event.error === "aborted" && voiceStopRequestedRef.current) {
+        return;
+      }
+      setVoiceError(getVoiceErrorMessage(event.error));
+      setVoiceStatus("error");
+      setVoiceListening(false);
+      setVoiceInterimTranscript("");
+    };
+
+    recognition.onend = () => {
+      if (voiceRecognitionRef.current !== recognition) {
+        return;
+      }
       voiceRecognitionRef.current = null;
       setVoiceListening(false);
+      setVoiceInterimTranscript("");
+      setVoiceStatus((current) => {
+        if (current === "error") {
+          return current;
+        }
+        return voiceStopRequestedRef.current ? "idle" : "ended";
+      });
+    };
+
+    try {
+      recognition.start();
+    } catch {
+      if (shouldFallbackToBrowserRecognition(config, "service-not-allowed") && !voiceStopRequestedRef.current) {
+        retryWithBrowserFallback();
+        return;
+      }
+      if (voiceRecognitionRef.current === recognition) {
+        voiceRecognitionRef.current = null;
+      }
+      setVoiceListening(false);
       setVoiceStatus("error");
-      setVoiceError("The browser could not start local speech recognition.");
+      setVoiceError("The browser could not start speech recognition.");
     }
   };
 
+  const startVoiceRecognition = async () => {
+    const info = getSpeechRecognitionInfo();
+    if (!info) {
+      setVoiceStatus("unsupported");
+      setVoiceMode(null);
+      setVoiceListening(false);
+      return;
+    }
+
+    if (voiceRecognitionRef.current || voiceStatus === "starting") {
+      return;
+    }
+
+    const attemptId = voiceStartAttemptRef.current + 1;
+    voiceStartAttemptRef.current = attemptId;
+    voiceStopRequestedRef.current = false;
+    setVoiceError("");
+    setVoiceInterimTranscript("");
+    setVoiceStatus("starting");
+
+    const config = await resolveSpeechRecognitionConfig(info);
+    if (
+      voiceStartAttemptRef.current !== attemptId ||
+      voiceStopRequestedRef.current ||
+      !config
+    ) {
+      if (voiceStartAttemptRef.current === attemptId && !voiceRecognitionRef.current) {
+        setVoiceStatus(config ? "idle" : "unsupported");
+      }
+      return;
+    }
+
+    launchVoiceRecognition(info, config);
+  };
+
   const stopVoiceRecognition = () => {
+    voiceStartAttemptRef.current += 1;
     voiceStopRequestedRef.current = true;
     const recognition = voiceRecognitionRef.current;
     if (recognition) {
-      recognition.stop();
+      try {
+        recognition.stop();
+      } catch {
+        voiceRecognitionRef.current = null;
+        setVoiceListening(false);
+        setVoiceStatus("idle");
+        setVoiceInterimTranscript("");
+      }
     } else {
       setVoiceListening(false);
       setVoiceStatus("idle");
@@ -2621,7 +2688,7 @@ function App() {
                   {activePage === "Focus Sessions" && "Start, manage, and review your user-controlled focus sessions."}
                   {activePage === "Analytics" && "Explore the focus and activity data FocusAI has recorded."}
                   {activePage === "AI Insights" && "Review current reasoning, historical patterns, and recommendations."}
-                  {activePage === "Voice" && "Test user-controlled, on-device speech recognition."}
+                  {activePage === "Voice" && "Test user-controlled speech recognition."}
                   {activePage === "Activity" && "See your current activity and recent automatically classified sessions."}
                   {activePage === "Settings" && "Control monitoring and manage local privacy preferences and activity data."}
                 </p>
@@ -3003,30 +3070,46 @@ function App() {
                       <h3>Microphone status</h3>
                     </div>
                     <div className="baseline-status">
-                      {voiceListening ? "LISTENING" : voiceSupported ? "READY" : "UNSUPPORTED"}
+                      {voiceListening
+                        ? "LISTENING"
+                        : voiceStatus === "starting"
+                          ? "STARTING"
+                          : voiceSupported
+                            ? "READY"
+                            : "UNSUPPORTED"}
                     </div>
                   </div>
 
                   <p style={{ marginTop: "12px" }}>
                     {!voiceSupported
-                      ? "Local speech recognition is not supported in this browser. FocusAI will not use a remote transcription fallback."
-                      : voiceStatus === "listening"
-                        ? "Listening..."
-                        : voiceStatus === "transcribing"
-                          ? "Listening and transcribing..."
-                          : voiceStatus === "ended"
-                            ? "Recognition ended. Press Start Listening to begin again."
-                            : voiceStatus === "error"
-                              ? voiceError
-                              : "Voice recognition is ready."}
+                      ? "Speech recognition is not supported in this browser. Open FocusAI in Chrome or Edge to use voice recognition."
+                      : voiceStatus === "starting"
+                        ? "Starting microphone..."
+                        : voiceStatus === "listening"
+                          ? "Listening..."
+                          : voiceStatus === "transcribing"
+                            ? "Listening and transcribing..."
+                            : voiceStatus === "ended"
+                              ? "Recognition ended. Press Start Listening to begin again."
+                              : voiceStatus === "error"
+                                ? voiceError
+                                : "Voice recognition is ready."}
                   </p>
+
+                  {voiceSupported && voiceMode && (
+                    <p style={{ marginTop: "8px", fontSize: "10px", color: "#8993a3" }}>
+                      {voiceMode === "local"
+                        ? "Mode: On-device speech recognition (falls back to standard browser recognition if unavailable)."
+                        : "Mode: Standard browser speech recognition (on-device pack unavailable; audio may be processed by your browser's speech service)."}
+                    </p>
+                  )}
 
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "18px" }}>
                     <button
                       className="break-button"
                       type="button"
                       onClick={startVoiceRecognition}
-                      disabled={!voiceSupported || voiceListening}
+                      disabled={!voiceSupported || voiceListening || voiceStatus === "starting"}
                     >
                       <Mic size={15} style={{ marginRight: "7px", verticalAlign: "middle" }} />
                       Start Listening
@@ -3035,7 +3118,7 @@ function App() {
                       className="break-button"
                       type="button"
                       onClick={stopVoiceRecognition}
-                      disabled={!voiceListening}
+                      disabled={!voiceListening && voiceStatus !== "starting"}
                     >
                       <MicOff size={15} style={{ marginRight: "7px", verticalAlign: "middle" }} />
                       Stop Listening
@@ -3098,7 +3181,7 @@ function App() {
                   </div>
 
                   <p style={{ marginTop: "14px", fontSize: "10px", lineHeight: 1.6, color: "#8993a3" }}>
-                    Voice recognition is user-controlled. FocusAI only listens after you press Start Listening. This prototype does not save raw microphone audio or send your speech to a remote AI service. Recognition is restricted to browsers that support on-device processing; availability and language-pack support vary by browser.
+                    Voice recognition is user-controlled. FocusAI only listens after you press Start Listening and does not save raw microphone audio. On-device recognition is preferred when available; if this browser or language pack does not support local processing, FocusAI falls back to standard browser speech recognition, which may use your browser&apos;s cloud speech service.
                   </p>
                 </div>
                 <div className="card ai-card">

@@ -1171,6 +1171,12 @@ button {
   color: #9be8b9 !important;
 
   font-size: 10px;
+  cursor: pointer;
+}
+
+.break-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 

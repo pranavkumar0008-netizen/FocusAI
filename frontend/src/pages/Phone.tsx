@@ -79,7 +79,7 @@ export function Phone({ phone, day, refreshHistory }: { phone: Data<PhoneStatus>
           </ul>
         )}
       </Card>
-      <Card title="Phone today">
+      <Card title="Phone today" hint="Distracting apps lower the focus score only while a focus session is running. Voice only sessions leave the phone out.">
         {today && total > 0 ? (
           <>
             <div className="stats">

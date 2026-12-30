@@ -16,6 +16,7 @@ use crate::speech::{Listening, Speech};
 use crate::{startup, time};
 
 type App<'a> = State<'a, Arc<Engine>>;
+type Voice<'a> = State<'a, Arc<Speech>>;
 type Sync<'a> = State<'a, Arc<PhoneSync>>;
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -61,25 +62,21 @@ pub fn sessions(engine: App) -> Result<SessionLog> {
 }
 
 #[tauri::command(async)]
-pub fn start_session(engine: App, speech: State<Speech>, focus: bool, mode: Mode, minutes: i64) -> Result<Live> {
-    let kind = if focus { SessionKind::Focus } else { SessionKind::Break };
+pub fn start_session(engine: App, speech: Voice, focus: bool, mode: Mode, minutes: i64) -> Result<Live> {
     let allowed = if focus { db::FOCUS_MINUTES.contains(&minutes) } else { minutes == 5 };
     if !allowed {
         return Err(Error::text("Choose one of the available durations."));
     }
-    let mode = if focus { mode } else { Mode::Apps };
-    let session = engine.start(kind, mode, minutes, time::now())?;
-    if mode.listens()
-        && let Err(cause) = speech.listen(session.id)
-    {
-        engine.discard(session.id)?;
-        return Err(cause);
+    if focus {
+        speech.start_focus(mode, minutes)?;
+    } else {
+        engine.start(SessionKind::Break, Mode::Apps, minutes, time::now())?;
     }
     Ok(engine.live())
 }
 
 #[tauri::command(async)]
-pub fn end_session(engine: App, speech: State<Speech>) -> Result<Live> {
+pub fn end_session(engine: App, speech: Voice) -> Result<Live> {
     engine.end(time::now())?;
     speech.follow(None);
     Ok(engine.live())
@@ -179,11 +176,11 @@ pub fn remove_phone(engine: App, sync: Sync, id: String) -> Result<PhoneStatus> 
 }
 
 #[tauri::command(async)]
-pub fn voice_available(speech: State<Speech>) -> bool {
+pub fn voice_available(speech: Voice) -> bool {
     speech.available()
 }
 
 #[tauri::command(async)]
-pub fn voice_level(speech: State<Speech>) -> Listening {
+pub fn voice_level(speech: Voice) -> Listening {
     speech.level()
 }

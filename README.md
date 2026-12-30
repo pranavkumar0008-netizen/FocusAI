@@ -15,7 +15,7 @@ The first time it opens, FocusAI explains itself, asks whether to turn on monito
 - **Coach:** a separate agent that reads apps, conversations and sessions together, sums up today or the last 7 days, compares it with before, and gives up to three pieces of advice with the reason for each.
 - **Insights:** the last week, your best hours, usual stretches, and an outlook based only on your history.
 - **Apps and sites:** choose what counts as focus. Changes apply to past activity too.
-- **Phone:** pair an Android phone by scanning a code.
+- **Phone:** pair an Android phone by scanning a code. It shows the score and the coach's advice, and starts any of the three kinds of session.
 - **Suggestions:** a Windows notification when a break, or a return to focus, looks useful.
 
 ## The focus score
@@ -23,6 +23,8 @@ The first time it opens, FocusAI explains itself, asks whether to turn on monito
 The score is the share of time spent on focus. Neutral time counts half and distracting time counts nothing, so sort any unknown work apps in **Apps & sites** to make it fair.
 
 In a voice session the microphone is on until the session ends. Whisper turns speech into words, and a small language model judges whether they are about work or chit-chat. Chit-chat counts as distracted, and work talk counts as focus unless a distracting app is in front. Talk that isn't clearly either changes nothing. A result appears up to about half a minute after people speak.
+
+With a phone connected, distracting phone apps also lower the score, but only while a focus session is running. Breaks and evenings are never counted, and conversation-only sessions leave the phone out. Android sends phone use about every 15 minutes when the app is closed, so a finished session's score can still drop a little later.
 
 It understands English only, it makes mistakes, and it can't tell who is speaking, so treat the score as a prompt for a conversation rather than proof. Tell everyone near the microphone before using it: recording conversations at work without consent is against the law in many places.
 
@@ -81,7 +83,11 @@ cd mobile
 .\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
-On Windows the APK is written to `%LOCALAPPDATA%\FocusAI-build\android\app\outputs\apk\debug\app-debug.apk`. To connect, open **Phone** in FocusAI on the PC, turn on **Phone connection**, choose **Connect a phone**, and scan the code from the Android app. Both devices must be on the same network, and Windows must treat that network as private.
+On Windows the APK is written to `%LOCALAPPDATA%\FocusAI-build\android\app\outputs\apk\debug\app-debug.apk`. The tests also draw the app's screens; set `FOCUSAI_SHOTS` to a folder to keep the pictures.
+
+To test the connection itself, run `cargo test serves_the_android_test -- --ignored` in `src-tauri` with `FOCUSAI_TEST_PAIRING_FILE` set to a new file and `FOCUSAI_TEST_WAV` to any 16 kHz mono recording. Within three minutes, run the Android tests with `FOCUSAI_TEST_PAIRING` set to that file's contents.
+
+To connect, open **Phone** in FocusAI on the PC, turn on **Phone connection**, choose **Connect a phone**, and scan the code from the Android app. Both devices must be on the same network, and Windows must treat that network as private.
 
 Phone sync is off by default. It is an HTTPS service on port 5443 that accepts only local addresses. The code holds a single-use secret and the PC's certificate fingerprint, and the phone trusts only that certificate. Disconnecting a phone revokes its access and deletes its synced usage.
 
@@ -93,7 +99,7 @@ In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unp
 
 - Stored in `%LOCALAPPDATA%\FocusAI\focusai.db`: app names, window titles, times, focus sessions, what conversations counted as, your categories, and synced phone usage.
 - FocusAI asks Windows how long ago the PC was last used. It doesn't watch the keyboard or mouse.
-- The microphone is on only during a voice session. Audio and words stay in memory on this PC and are dropped once judged. Only the times, and whether the talk was work, chit-chat, or unclear, are saved.
+- The microphone is on only during a voice session. When a phone starts one, the PC shows a notification. Audio and words stay in memory on this PC and are dropped once judged. Only the times, and whether the talk was work, chit-chat, or unclear, are saved.
 - Exports are JSON files saved to Downloads. They leave out window titles.
 - Activity is deleted after 90 days by default. Settings offers 30, 90, 180, or 365 days, and a button that deletes it all. Focus sessions are kept.
 

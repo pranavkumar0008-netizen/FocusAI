@@ -43,8 +43,6 @@ pub struct Records {
     pub hours: Vec<Split>,
     /// Focus sessions that have ended.
     pub sessions: Vec<Session>,
-    /// Phone use while a focus session was running.
-    pub phone_seconds: i64,
 }
 
 /// An earlier time to compare with, and what to call it, such as "yesterday".
@@ -148,12 +146,9 @@ fn summary(period: Period, records: &Records, earlier: Option<&Earlier>) -> Stri
     };
 
     let lost = pc.totals.distracted;
-    let app = distracting_apps(pc).next().filter(|(_, seconds)| *seconds >= 60);
-    let chat = pc.talk.distracted;
-    let worst = match app {
-        Some((name, seconds)) if seconds >= chat => Some((name, seconds)),
-        _ => (chat >= 60).then_some(("chit-chat".to_string(), chat)),
-    };
+    let others = [("chit-chat".to_string(), pc.talk.distracted), ("the phone".to_string(), pc.phone)];
+    let causes = others.into_iter().chain(distracting_apps(pc));
+    let worst = causes.max_by_key(|(_, seconds)| *seconds).filter(|(_, seconds)| *seconds >= 60);
     text += &format!(" {} went to focus", duration(pc.totals.focused));
     text += &match worst {
         _ if lost < 60 => " and almost nothing was lost to distractions.".to_string(),
@@ -259,11 +254,11 @@ fn tips(period: Period, records: &Records, earlier: Option<&Earlier>) -> Vec<Tip
         );
     }
 
-    if records.phone_seconds >= 120 {
+    if pc.phone >= 120 {
         add(
-            records.phone_seconds * 2,
+            pc.phone * 2,
             "Put your phone in a drawer before you start a focus session.".into(),
-            format!("It was used for {} while focus sessions were running {when}.", duration(records.phone_seconds)),
+            format!("Distracting phone apps took {} of your focus sessions {when}.", duration(pc.phone)),
         );
     }
 
@@ -445,14 +440,13 @@ mod tests {
 
     #[test]
     fn habits_around_sessions_and_unsorted_apps_get_advice() {
-        let records = Records {
-            sessions: vec![session(false), session(false), session(true)],
-            phone_seconds: 600,
-            ..records([20, 190, 2], [0, 0], &[("sap.exe", State::Neutral, 150)], 0)
-        };
+        let mut records = records([20, 190, 12], [0, 0], &[("sap.exe", State::Neutral, 150)], 0);
+        records.sessions = vec![session(false), session(false), session(true)];
+        records.pc.phone = 600;
+        assert!(summary(Period::Today, &records, None).contains("12m was lost to distractions, mostly the phone."));
         let reasons: Vec<_> = tips(Period::Today, &records, None).into_iter().map(|tip| tip.reason).collect();
         assert!(reasons[0].starts_with("3h 10m today went to apps that count as neither"), "{reasons:?}");
-        assert_eq!(reasons[1], "It was used for 10m while focus sessions were running today.");
+        assert_eq!(reasons[1], "Distracting phone apps took 10m of your focus sessions today.");
         assert_eq!(reasons[2], "2 of 3 focus sessions were stopped early today, after about 7m.");
     }
 

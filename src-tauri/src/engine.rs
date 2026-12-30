@@ -12,7 +12,7 @@ use crate::classify::{self, RuleKind, Rules, State, Target};
 use crate::coach::{Coach, Now, Suggestion};
 use crate::db::{self, Db, Measured, Mode, Preferences, Session, SessionKind};
 use crate::history::{
-    self, AppTime, Averages, HEATMAP_DAYS, Outlook, Patterns, PcDay, PhoneDay, Run, Span, Split, Trends,
+    self, AppTime, Averages, HEATMAP_DAYS, Outlook, Patterns, PcDay, PhoneDay, Recorded, Run, Span, Split, Trends,
 };
 use crate::sensor::Window;
 use crate::time;
@@ -122,6 +122,8 @@ pub struct Recent {
 pub enum Notice {
     Suggestion(String),
     SessionDone(SessionKind),
+    /// A phone, by name, turned this PC's microphone on.
+    ListeningFor(String),
 }
 
 struct Tracker {
@@ -130,12 +132,13 @@ struct Tracker {
     last: Option<(NaiveDateTime, State)>,
     apps: Vec<Span>,
     talk: Vec<Span>,
+    phone: Vec<Span>,
     switches: i64,
 }
 
 impl Tracker {
     fn new(session: Session, now: NaiveDateTime) -> Self {
-        Tracker { session, began: now, last: None, apps: Vec::new(), talk: Vec::new(), switches: 0 }
+        Tracker { session, began: now, last: None, apps: Vec::new(), talk: Vec::new(), phone: Vec::new(), switches: 0 }
     }
 
     fn observe(&mut self, now: NaiveDateTime, state: State, switched: bool) {
@@ -152,7 +155,7 @@ impl Tracker {
 
     fn result(&self, actual_seconds: i64) -> Measured {
         let mut spans: Vec<Span> = Vec::new();
-        for span in history::judged(&self.apps, &self.talk) {
+        for span in history::combined(&self.apps, &self.talk, &self.phone) {
             match spans.last_mut() {
                 Some(last) if last.state == span.state && last.end == span.start => last.end = span.end,
                 _ => spans.push(span),
@@ -195,6 +198,7 @@ struct Inner {
     coach: Coach,
     patterns: Option<(NaiveDateTime, Patterns)>,
     cleaned: Option<chrono::NaiveDate>,
+    notices: Vec<Notice>,
 }
 
 pub struct Engine {
@@ -238,7 +242,7 @@ impl Engine {
     pub fn tick(&self, now: NaiveDateTime, window: Option<Window>, idle: i64) -> Result<Vec<Notice>> {
         let mut inner = self.inner();
         let inner = &mut *inner;
-        let mut notices = Vec::new();
+        let mut notices = std::mem::take(&mut inner.notices);
         let Some(preferences) = inner.preferences.clone() else { return Ok(notices) };
         if inner.cleaned != Some(now.date()) {
             self.db.delete_expired(preferences.retention_days, now)?;
@@ -397,6 +401,69 @@ impl Engine {
         Ok(())
     }
 
+    /// Show a notification at the next sample.
+    pub fn announce(&self, notice: Notice) {
+        self.inner().notices.push(notice);
+    }
+
+    /// Distracting phone use that counts, from `since` on.
+    fn phone_spans(&self, since: NaiveDateTime, now: NaiveDateTime, rules: &Rules) -> Result<Vec<Span>> {
+        let records = self.db.phone_use(time::epoch_ms(since), time::epoch_ms(now))?;
+        let focus = self.db.focus_intervals(since - Duration::days(1), false)?;
+        Ok(history::phone_spans(&records, &focus, rules, now))
+    }
+
+    fn recorded(&self, since: NaiveDateTime, now: NaiveDateTime, rules: &Rules) -> Result<Recorded> {
+        Ok(Recorded {
+            activity: self.db.activity_since(Some(since))?,
+            talk: self.db.talk_since(since)?,
+            phone: self.phone_spans(since, now, rules)?,
+        })
+    }
+
+    /// Count newly synced phone use in the sessions it overlaps. Phones sync
+    /// every few minutes at best, so some of those have already ended.
+    pub fn phone_synced(&self, from: NaiveDateTime, to: NaiveDateTime, now: NaiveDateTime) -> Result<()> {
+        let mut inner = self.inner();
+        let inner = &mut *inner;
+        let since = from - Duration::days(1);
+        let phone = self.phone_spans(since, now, &inner.rules)?;
+        if let Some(tracker) = &mut inner.tracker {
+            tracker.phone = history::within(&phone, tracker.session.started_at, now);
+        }
+        for session in self.db.sessions_since(since)? {
+            let (start, end) = (session.started_at, session.started_at + Duration::seconds(session.actual_seconds));
+            let used = history::within(&phone, start, end);
+            if used.is_empty() || end <= from || start >= to {
+                continue;
+            }
+            let id = session.id;
+            let measured = match inner.ended.as_mut().filter(|tracker| tracker.session.id == id) {
+                Some(tracker) => {
+                    tracker.phone = used;
+                    tracker.result(session.actual_seconds)
+                }
+                // Its details are gone from memory, so read them back.
+                None => {
+                    let apps = history::app_spans(&self.db.activity_since(Some(start))?, &inner.rules);
+                    let tracker = Tracker {
+                        apps: history::within(&apps, start, end),
+                        talk: history::within(&self.db.talk_since(start)?, start, end),
+                        phone: used,
+                        switches: session.switches.unwrap_or(0),
+                        ..Tracker::new(session.clone(), start)
+                    };
+                    tracker.result(session.actual_seconds)
+                }
+            };
+            self.db.save_measured(id, &measured)?;
+            if inner.finished.as_ref().is_some_and(|finished| finished.id == id) {
+                inner.finished = self.db.session(id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn live(&self) -> Live {
         let inner = self.inner();
         let active = inner.window.as_ref().filter(|_| inner.status == Status::Active);
@@ -509,17 +576,15 @@ impl Engine {
 
     pub fn day(&self, now: NaiveDateTime) -> Result<Day> {
         let rules = self.rules();
-        let midnight = time::midnight(now);
-        let records = self.db.activity_since(Some(midnight))?;
-        let talk = self.db.talk_since(midnight)?;
-        Ok(Day { pc: history::pc_day(&records, &talk, &rules, now), phone: self.phone_day(now)? })
+        let recorded = self.recorded(time::midnight(now), now, &rules)?;
+        Ok(Day { pc: history::pc_day(&recorded, &rules, now), phone: self.phone_day(now)? })
     }
 
     pub fn phone_day(&self, now: NaiveDateTime) -> Result<PhoneDay> {
         let midnight = time::midnight(now);
         let end = time::epoch_ms(midnight + Duration::days(1));
         let records = self.db.phone_use(time::epoch_ms(midnight), end)?;
-        Ok(history::phone_day(&records, &self.db.focus_intervals(midnight)?, &self.rules(), now))
+        Ok(history::phone_day(&records, &self.db.focus_intervals(midnight, true)?, &self.rules(), now))
     }
 
     /// What the agent makes of today, or of the last seven days.
@@ -528,9 +593,8 @@ impl Engine {
         let days = |count| Duration::days(count);
         let today = time::midnight(now);
         let from = if period == Period::Today { today } else { today - days(6) };
-        let activity = self.db.activity_since(Some(from - days(7)))?;
-        let talk = self.db.talk_since(from - days(7))?;
-        let time_in = |from, to| history::pc_time(&activity, &talk, &rules, from, to);
+        let recorded = self.recorded(from - days(7), now, &rules)?;
+        let time_in = |from, to| history::pc_time(&recorded, &rules, from, to);
 
         let earlier = match period {
             // The last day with enough on it, so Monday looks back to Friday.
@@ -545,16 +609,10 @@ impl Engine {
                 agent::enough(&pc).then_some(Earlier { name: "in the 7 days before".into(), pc })
             }
         };
-        let mut phone_seconds = 0;
-        for ago in 0..=(today - from).num_days() {
-            let end = if ago == 0 { now } else { today - days(ago - 1) - Duration::seconds(1) };
-            phone_seconds += self.phone_day(end)?.focus_seconds;
-        }
         let records = Records {
             pc: time_in(from, now),
-            hours: history::hours(&activity, &talk, &rules, from, now),
+            hours: history::hours(&recorded, &rules, from, now),
             sessions: self.db.sessions_since(from)?,
-            phone_seconds,
         };
         Ok(agent::report(period, &records, earlier.as_ref()))
     }
@@ -562,7 +620,7 @@ impl Engine {
     pub fn insights(&self, now: NaiveDateTime) -> Result<Insights> {
         let rules = self.rules();
         let since = time::midnight(now) - Duration::days(HEATMAP_DAYS - 1);
-        let trends = history::trends(&self.db.activity_since(Some(since))?, &self.db.talk_since(since)?, &rules, now);
+        let trends = history::trends(&self.recorded(since, now, &rules)?, &rules, now);
         let patterns = history::patterns(&self.db.activity_since(None)?, &rules);
         let outlook = patterns.outlook(now, self.live().state);
         Ok(Insights { trends, averages: patterns.averages, apps: patterns.apps, outlook })
@@ -583,6 +641,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::PhoneUse;
 
     struct Pc {
         engine: Engine,
@@ -693,6 +752,65 @@ mod tests {
     fn talk(pc: &Pc, seconds_ago: i64, seconds: i64, state: State) -> Span {
         let start = pc.now - Duration::seconds(seconds_ago);
         Span { start, end: start + Duration::seconds(seconds), state }
+    }
+
+    #[test]
+    fn phone_distractions_count_in_a_session_even_when_they_arrive_late() {
+        let mut pc = Pc::new();
+        pc.engine.db.add_device("phone", "Pixel", "hash").unwrap();
+        let on_phone = |pc: &Pc, ago: i64, seconds: i64| {
+            let start = pc.now - Duration::seconds(ago);
+            let record = PhoneUse {
+                package: "com.instagram.android".into(),
+                label: "Instagram".into(),
+                started_ms: time::epoch_ms(start),
+                seconds,
+            };
+            pc.engine.db.save_phone_use("phone", &[(ago.to_string(), record)]).unwrap();
+            pc.engine.phone_synced(start, start + Duration::seconds(seconds), pc.now).unwrap();
+        };
+        let id = pc.engine.start(SessionKind::Focus, Mode::Apps, 25, pc.now).unwrap().id;
+        pc.using("code.exe", "", 400);
+        on_phone(&pc, 200, 100);
+        assert_eq!(pc.engine.live().score, Some(75));
+
+        pc.using("code.exe", "", 200);
+        pc.engine.end(pc.now).unwrap();
+        on_phone(&pc, 100, 50);
+        let score = |pc: &Pc| pc.engine.db.session(id).unwrap().unwrap().score;
+        assert_eq!((score(&pc), pc.engine.live().finished.unwrap().score), (Some(75), Some(75)));
+
+        // Another session has begun since, so this one is read back from storage.
+        pc.engine.start(SessionKind::Focus, Mode::Apps, 25, pc.now).unwrap();
+        pc.using("code.exe", "", 90);
+        pc.engine.end(pc.now).unwrap();
+        on_phone(&pc, 90 + 590, 150);
+        assert!((49..=51).contains(&score(&pc).unwrap()), "{:?}", score(&pc));
+
+        // Time outside a focus session is the user's own.
+        let before = pc.engine.day(pc.now).unwrap().pc.score;
+        pc.now += Duration::seconds(600);
+        on_phone(&pc, 500, 400);
+        assert_eq!(pc.engine.day(pc.now).unwrap().pc.score, before);
+    }
+
+    #[test]
+    fn a_phone_does_not_count_when_only_conversation_is_judged() {
+        let mut pc = Pc::new();
+        pc.engine.db.add_device("phone", "Pixel", "hash").unwrap();
+        let id = pc.engine.start(SessionKind::Focus, Mode::Voice, 25, pc.now).unwrap().id;
+        pc.using("code.exe", "", 200);
+        pc.engine.hear(id, talk(&pc, 180, 120, State::Focused)).unwrap();
+        let start = pc.now - Duration::seconds(100);
+        let record = PhoneUse {
+            package: "com.instagram.android".into(),
+            label: "Instagram".into(),
+            started_ms: time::epoch_ms(start),
+            seconds: 60,
+        };
+        pc.engine.db.save_phone_use("phone", &[("1".into(), record)]).unwrap();
+        pc.engine.phone_synced(start, pc.now, pc.now).unwrap();
+        assert_eq!(pc.engine.live().score, Some(100));
     }
 
     #[test]

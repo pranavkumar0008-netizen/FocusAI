@@ -11,4 +11,8 @@ totals: Split, score: number | null,
 /**
  * Conversations alone: about work, unclear, and chit-chat.
  */
-talk: Split, segments: Array<Segment>, apps: Array<AppTime>, longest_focus: number, };
+talk: Split, segments: Array<Segment>, 
+/**
+ * Distracting phone use during focus sessions, in seconds.
+ */
+phone: number, apps: Array<AppTime>, longest_focus: number, };

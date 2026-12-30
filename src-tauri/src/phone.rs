@@ -27,9 +27,11 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use ts_rs::TS;
 
+use crate::agent::Period;
 use crate::browser::bearer;
-use crate::db::{Device, FOCUS_MINUTES, Mode, PhoneUse, SessionKind};
-use crate::engine::{Engine, Error, Result};
+use crate::db::{Device, FOCUS_MINUTES, Mode, PhoneUse};
+use crate::engine::{Engine, Error, Notice, Result};
+use crate::speech::Speech;
 use crate::{secret, time};
 
 pub const PORT: u16 = 5443;
@@ -85,6 +87,7 @@ impl PairingCode {
 
 struct Context {
     engine: Arc<Engine>,
+    speech: Arc<Speech>,
     codes: PairingCode,
 }
 
@@ -171,6 +174,7 @@ fn session_json(engine: &Engine) -> Result<Value> {
         json!({
             "id": session.id,
             "type": session.kind,
+            "mode": session.mode,
             // Lets the phone count down correctly when the two clocks differ.
             "remaining_ms": (session.ends_at - now).num_milliseconds().max(0),
             "started_at_ms": time::epoch_ms(session.started_at),
@@ -180,11 +184,20 @@ fn session_json(engine: &Engine) -> Result<Value> {
 }
 
 async fn state(Shared(app): App) -> Answer {
-    let day = app.engine.day(time::now())?;
+    let now = time::now();
+    let day = app.engine.day(now)?;
+    let live = app.engine.live();
+    let report = app.engine.report(Period::Today, now)?;
+    let modes: &[Mode] = if app.speech.available() { &[Mode::Apps, Mode::Both, Mode::Voice] } else { &[Mode::Apps] };
     Ok(Json(json!({
         "session": session_json(&app.engine)?,
         "focus_duration_options": FOCUS_MINUTES,
+        "modes": modes,
+        "session_score": live.score,
+        "microphone": live.microphone,
+        "coach": { "summary": report.summary, "tips": report.tips },
         "desktop": {
+            "score": day.pc.score,
             "focus_seconds": day.pc.totals.focused,
             "distraction_seconds": day.pc.totals.distracted,
         },
@@ -249,15 +262,35 @@ async fn usage(Shared(app): App, Extension(device): Extension<DeviceId>, Json(bo
     let records: Option<Vec<_>> = body.records.into_iter().map(|record| accept(record, now)).collect();
     let records = records.ok_or_else(|| invalid("A usage record is not valid."))?;
     app.engine.db.save_phone_use(&device.0, &records)?;
+    let from = records.iter().map(|(_, item)| item.started_ms).min().and_then(time::from_epoch_ms);
+    let to = records.iter().map(|(_, item)| item.started_ms + item.seconds * 1000).max().and_then(time::from_epoch_ms);
+    if let (Some(from), Some(to)) = (from, to) {
+        app.engine.phone_synced(from, to, time::now())?;
+    }
     Ok(Json(json!({ "stored": records.len() })).into_response())
 }
 
-async fn start_session(Shared(app): App, Json(body): Json<Value>) -> Answer {
+async fn start_session(Shared(app): App, Extension(device): Extension<DeviceId>, Json(body): Json<Value>) -> Answer {
     let minutes = body["duration_minutes"]
         .as_i64()
         .filter(|minutes| FOCUS_MINUTES.contains(minutes))
         .ok_or_else(|| Reply::new(StatusCode::BAD_REQUEST, "Choose one of the available durations."))?;
-    match app.engine.start(SessionKind::Focus, Mode::Apps, minutes, time::now()) {
+    // Phones with an earlier version don't send a mode.
+    let mode = match &body["mode"] {
+        Value::Null => Mode::Apps,
+        mode => serde_json::from_value(mode.clone())
+            .map_err(|_| Reply::new(StatusCode::BAD_REQUEST, "Choose one of the available session types."))?,
+    };
+    // Opening a microphone can take a moment, so it must not hold up others.
+    let starting = app.clone();
+    let started = tokio::task::spawn_blocking(move || starting.speech.start_focus(mode, minutes)).await;
+    let started = started.map_err(|_| Reply::new(StatusCode::INTERNAL_SERVER_ERROR, "The session could not start."))?;
+    if started.is_ok() && mode.listens() {
+        // Nobody at the PC pressed anything, so tell them it is listening.
+        let name = app.engine.db.devices()?.into_iter().find(|item| item.id == device.0).map(|item| item.name);
+        app.engine.announce(Notice::ListeningFor(name.unwrap_or_else(|| "A phone".into())));
+    }
+    match started {
         Ok(_) => Ok((StatusCode::CREATED, Json(json!({ "session": session_json(&app.engine)? }))).into_response()),
         Err(Error::Message(message)) => Err(Reply(StatusCode::CONFLICT, message)),
         Err(error) => Err(error.into()),
@@ -266,7 +299,10 @@ async fn start_session(Shared(app): App, Json(body): Json<Value>) -> Answer {
 
 async fn end_session(Shared(app): App) -> Answer {
     match app.engine.end(time::now()) {
-        Ok(()) => Ok(Json(json!({ "session": null })).into_response()),
+        Ok(()) => {
+            app.speech.follow(None);
+            Ok(Json(json!({ "session": null })).into_response())
+        }
         Err(Error::Message(message)) => Err(Reply(StatusCode::NOT_FOUND, message)),
         Err(error) => Err(error.into()),
     }
@@ -365,8 +401,9 @@ pub struct PhoneSync {
 }
 
 impl PhoneSync {
-    pub fn new(engine: Arc<Engine>) -> Self {
-        PhoneSync { context: Arc::new(Context { engine, codes: PairingCode::default() }), running: Mutex::default() }
+    pub fn new(engine: Arc<Engine>, speech: Arc<Speech>) -> Self {
+        let context = Arc::new(Context { engine, speech, codes: PairingCode::default() });
+        PhoneSync { context, running: Mutex::default() }
     }
 
     fn running(&self) -> MutexGuard<'_, Option<Running>> {
@@ -439,7 +476,8 @@ mod tests {
     use crate::db::Db;
 
     fn sync() -> PhoneSync {
-        PhoneSync::new(Arc::new(Engine::new(Db::memory()).unwrap()))
+        let engine = Arc::new(Engine::new(Db::memory()).unwrap());
+        PhoneSync::new(engine.clone(), Arc::new(Speech::new(None, engine)))
     }
 
     #[test]
@@ -479,6 +517,43 @@ mod tests {
         }
     }
 
+    /// Lets the Android app's own client be tested against this service. It
+    /// writes a pairing code to a file, then waits for the phone to disconnect.
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "waits for PcConnectionTest in the mobile project"]
+    async fn serves_the_android_test() {
+        let file = std::env::var("FOCUSAI_TEST_PAIRING_FILE").expect("a file to write the pairing code to");
+        std::env::var("FOCUSAI_TEST_WAV").expect("a recording, so the real microphone stays off");
+        let engine = Arc::new(Engine::new(Db::memory()).unwrap());
+        let models = crate::speech::Models { speech: "none".into(), conversation: "none".into() };
+        let sync = PhoneSync::new(engine.clone(), Arc::new(Speech::new(Some(models), engine.clone())));
+        // Ten minutes of work, which was also a focus session.
+        let start = time::now() - chrono::Duration::seconds(620);
+        engine.start(crate::db::SessionKind::Focus, Mode::Apps, 25, start).unwrap();
+        for second in 0..=600 {
+            engine.db.log_activity("code.exe", "", start + chrono::Duration::seconds(second)).unwrap();
+        }
+        let end = start + chrono::Duration::seconds(600);
+        engine.db.close_activity(Some(end)).unwrap();
+        engine.end(end).unwrap();
+
+        let folder = tempfile::tempdir().unwrap();
+        sync.start(folder.path(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut pairing: Value = serde_json::from_str(&sync.payload().unwrap()).unwrap();
+        pairing["hosts"] = json!(["127.0.0.1"]);
+        std::fs::write(&file, pairing.to_string()).unwrap();
+        for _ in 0..900 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            // The phone starts one session of each kind before it disconnects.
+            let sessions = engine.db.sessions_since(start).unwrap().len();
+            if sessions == 4 && engine.db.devices().unwrap().is_empty() {
+                return;
+            }
+        }
+        panic!("the Android test did not finish");
+    }
+
     /// The whole journey a phone makes, over a real encrypted connection.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_phone_pairs_syncs_and_controls_the_timer() {
@@ -515,6 +590,11 @@ mod tests {
                 assert_eq!(call("/sync/usage", &token, json!({ "records": [record] })), (200, json!({ "stored": 1 })));
             }
             assert_eq!(call("/sync/session/start", &token, json!({ "duration_minutes": 7 })).0, 400);
+            assert_eq!(call("/sync/session/start", &token, json!({ "duration_minutes": 25, "mode": "all" })).0, 400);
+            let (status, reply) =
+                call("/sync/session/start", &token, json!({ "duration_minutes": 25, "mode": "both" }));
+            assert_eq!(status, 409, "this copy has no voice models");
+            assert!(reply["error"].as_str().unwrap().contains("voice models"));
             let (status, reply) = call("/sync/session/start", &token, json!({ "duration_minutes": 25 }));
             assert_eq!((status, reply["session"]["type"].as_str()), (201, Some("focus")));
             assert_eq!(call("/sync/session/start", &token, json!({ "duration_minutes": 25 })).0, 409);
@@ -529,6 +609,8 @@ mod tests {
                 .unwrap();
             assert!(state["session"]["remaining_ms"].as_i64().unwrap() > 1_490_000);
             assert_eq!(state["phone"]["during_focus"]["opens"], 0);
+            assert_eq!((&state["modes"], &state["session"]["mode"]), (&json!(["apps"]), &json!("apps")));
+            assert_eq!((&state["desktop"]["score"], &state["coach"]["summary"]), (&Value::Null, &json!("")));
 
             assert_eq!(call("/sync/session/end", &token, json!({})).0, 200);
             assert_eq!(call("/sync/session/end", &token, json!({})).0, 404);

@@ -28,10 +28,10 @@ test("a score gives one plain verdict", () => {
 test("the reason names what took the time", () => {
   const split = (focused: number, neutral: number, distracted: number) => ({ focused, neutral, distracted });
   const day = {
-    totals: split(3600, 0, 1500), score: 71, talk: split(0, 0, 900), segments: [], longest_focus: 0,
+    totals: split(3600, 0, 1500), score: 71, talk: split(0, 0, 900), segments: [], longest_focus: 0, phone: 120,
     apps: [{ name: "code.exe", state: "focused" as const, seconds: 3600 }, { name: "steam.exe", state: "distracted" as const, seconds: 600 }],
   };
-  assert.deepEqual(distractionsOf(day).map(({ name }) => name), ["Chit-chat", "Steam"]);
+  assert.deepEqual(distractionsOf(day).map(({ name }) => name), ["Chit-chat", "Steam", "Phone"]);
   assert.equal(reasonFor(day), "1h of focus today. 25m was lost to distractions, mostly Chit-chat.");
   assert.match(reasonFor({ ...day, totals: split(60, 7200, 0), score: 50 }), /neutral, which is half marks/);
   assert.match(reasonFor({ ...day, score: null }), /after a minute/);

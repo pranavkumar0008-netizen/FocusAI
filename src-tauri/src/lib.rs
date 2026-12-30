@@ -60,7 +60,12 @@ fn show(app: &AppHandle) {
 }
 
 fn notify(app: &AppHandle, notice: &Notice) {
+    let listening;
     let (title, body) = match notice {
+        Notice::ListeningFor(phone) => {
+            listening = format!("{phone} started a voice session. It listens until the session ends.");
+            ("The microphone is on", listening.as_str())
+        }
         Notice::Suggestion(message) => ("FocusAI", message.as_str()),
         Notice::SessionDone(SessionKind::Focus) => {
             ("Focus session complete", "Nice work. Time to look up for a minute.")
@@ -82,7 +87,7 @@ fn watch(app: AppHandle, engine: Arc<Engine>, closing: Arc<AtomicBool>) {
             Ok(notices) => notices.iter().for_each(|notice| notify(&app, notice)),
             Err(cause) => tracing::error!("Activity could not be recorded: {cause}"),
         }
-        app.state::<Speech>().follow(engine.listens());
+        app.state::<Arc<Speech>>().follow(engine.listens());
         let live = engine.live();
         if last.as_ref() != Some(&live) {
             let _ = app.emit("live", &live);
@@ -164,10 +169,11 @@ fn start_logging(directory: &std::path::Path) {
 fn set_up(app: &AppHandle, closing: Arc<AtomicBool>) -> Result<(), Box<dyn std::error::Error>> {
     let directory = db::data_directory();
     let engine = Arc::new(Engine::new(Db::open(&directory.join("focusai.db"))?)?);
-    let sync = Arc::new(PhoneSync::new(engine.clone()));
+    let speech = Arc::new(Speech::new(models(app), engine.clone()));
+    let sync = Arc::new(PhoneSync::new(engine.clone(), speech.clone()));
     app.manage(engine.clone());
     app.manage(sync.clone());
-    app.manage(Speech::new(models(app), engine.clone()));
+    app.manage(speech);
 
     tauri::async_runtime::spawn(browser::serve(engine.clone()));
     if engine.db.setting("phone_sync")?.as_deref() == Some("on") {

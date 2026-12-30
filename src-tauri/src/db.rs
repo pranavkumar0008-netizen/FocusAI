@@ -615,14 +615,19 @@ impl Db {
     }
 
     /// Focus sessions that started at or after `since`, as start and end times.
-    pub fn focus_intervals(&self, since: NaiveDateTime) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>> {
+    /// Sessions judged by conversation alone are left out unless asked for.
+    pub fn focus_intervals(
+        &self,
+        since: NaiveDateTime,
+        voice_only: bool,
+    ) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>> {
         let rows: Vec<(String, String)> = self
             .conn()
             .prepare(
                 "SELECT started_at, COALESCE(finished_at, ends_at) FROM user_sessions
-                 WHERE session_type = 'focus' AND started_at >= ?1",
+                 WHERE session_type = 'focus' AND started_at >= ?1 AND (?2 OR mode != 'voice') ORDER BY started_at",
             )?
-            .query_map([time::text(since)], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![time::text(since), voice_only], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_>>()?;
         Ok(rows.iter().filter_map(|(a, b)| Some((time::parse(a)?, time::parse(b)?))).collect())
     }

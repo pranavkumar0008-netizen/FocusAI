@@ -20,6 +20,7 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 
 use crate::classify::State;
 use crate::conversation::Judge;
+use crate::db::{Mode, Session, SessionKind};
 use crate::engine::{Engine, Error, Result};
 use crate::history::Span;
 use crate::time;
@@ -320,6 +321,19 @@ impl Speech {
 
     pub fn available(&self) -> bool {
         self.listener.models.is_some()
+    }
+
+    /// Start a focus session, with the microphone if its mode needs one.
+    pub fn start_focus(&self, mode: Mode, minutes: i64) -> Result<Session> {
+        let engine = &self.listener.engine;
+        let session = engine.start(SessionKind::Focus, mode, minutes, time::now())?;
+        if mode.listens()
+            && let Err(cause) = self.listen(session.id)
+        {
+            engine.discard(session.id)?;
+            return Err(cause);
+        }
+        Ok(session)
     }
 
     /// Turn the microphone on for a session. Doing it again changes nothing.

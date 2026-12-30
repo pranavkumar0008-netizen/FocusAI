@@ -18,10 +18,10 @@ export const MODES: { value: Mode; label: string; text: string }[] = [
   { value: "voice", label: "Voice only", text: "Score from conversation alone" },
 ];
 
-/** Time in apps and conversations that pulled attention away, longest first. */
+/** Time in apps, conversations and on the phone that pulled attention away, longest first. */
 export function distractionsOf(day: Day["pc"]) {
   const apps = day.apps.filter((app) => app.state === "distracted").map((app) => ({ name: friendlyApp(app.name), seconds: app.seconds }));
-  return [...apps, { name: "Chit-chat", seconds: day.talk.distracted }]
+  return [...apps, { name: "Chit-chat", seconds: day.talk.distracted }, { name: "Phone", seconds: day.phone }]
     .filter((item) => item.seconds >= 60).sort((a, b) => b.seconds - a.seconds);
 }
 

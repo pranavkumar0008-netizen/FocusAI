@@ -28,6 +28,10 @@ pub fn epoch_ms(value: NaiveDateTime) -> i64 {
         .map_or_else(|| value.and_utc().timestamp_millis(), |time: DateTime<Local>| time.timestamp_millis())
 }
 
+pub fn from_epoch_ms(value: i64) -> Option<NaiveDateTime> {
+    Local.timestamp_millis_opt(value).single().map(|time| time.naive_local())
+}
+
 /// Whole seconds from one time to another, never negative.
 pub fn seconds(from: NaiveDateTime, to: NaiveDateTime) -> i64 {
     (to - from).num_seconds().max(0)

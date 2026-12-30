@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -125,7 +125,60 @@ pub fn judged(apps: &[Span], talk: &[Span]) -> Vec<Span> {
     result
 }
 
-fn app_spans(records: &[Activity], rules: &Rules) -> Vec<Span> {
+/// Apps and conversations with distracting phone use laid over them. The phone
+/// alone says too little for a score, so it only counts beside something else.
+pub fn combined(apps: &[Span], talk: &[Span], phone: &[Span]) -> Vec<Span> {
+    let spans = judged(apps, talk);
+    if spans.is_empty() || phone.is_empty() { spans } else { judged(&spans, phone) }
+}
+
+/// Distracting phone use while a focus session was running.
+pub fn phone_spans(
+    records: &[PhoneUse],
+    focus: &[(NaiveDateTime, NaiveDateTime)],
+    rules: &Rules,
+    now: NaiveDateTime,
+) -> Vec<Span> {
+    let used = records.iter().filter(|item| rules.classify_phone(&item.package, &item.label) == State::Distracted);
+    let mut spans: Vec<Span> = used
+        .filter_map(|item| {
+            let start = time::from_epoch_ms(item.started_ms)?;
+            Some(Span { start, end: start + Duration::seconds(item.seconds), state: State::Distracted })
+        })
+        .flat_map(|span| {
+            let inside = focus.iter().filter_map(move |(from, to)| span.cut(*from, (*to).min(now), span.state));
+            inside.collect::<Vec<_>>()
+        })
+        .collect();
+    spans.sort_by_key(|span| span.start);
+    // Two phones used at once are still one distraction.
+    let mut merged: Vec<Span> = Vec::new();
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
+    }
+    merged
+}
+
+/// Everything recorded over some time that counts towards a score.
+#[derive(Clone, Debug, Default)]
+pub struct Recorded {
+    pub activity: Vec<Activity>,
+    pub talk: Vec<Span>,
+    /// Only distracting use during focus sessions, from `phone_spans`.
+    pub phone: Vec<Span>,
+}
+
+impl Recorded {
+    fn spans(&self, rules: &Rules, from: NaiveDateTime, to: NaiveDateTime) -> Vec<Span> {
+        let apps = within(&app_spans(&self.activity, rules), from, to);
+        combined(&apps, &within(&self.talk, from, to), &within(&self.phone, from, to))
+    }
+}
+
+pub fn app_spans(records: &[Activity], rules: &Rules) -> Vec<Span> {
     records
         .iter()
         .map(|item| Span {
@@ -165,6 +218,9 @@ pub struct PcDay {
     /// Conversations alone: about work, unclear, and chit-chat.
     pub talk: Split,
     pub segments: Vec<Segment>,
+    /// Distracting phone use during focus sessions, in seconds.
+    #[ts(type = "number")]
+    pub phone: i64,
     pub apps: Vec<AppTime>,
     #[ts(type = "number")]
     pub longest_focus: i64,
@@ -258,26 +314,27 @@ fn ranked(apps: HashMap<(String, State), AppTime>, count: usize) -> Vec<AppTime>
     apps
 }
 
-fn within(spans: &[Span], from: NaiveDateTime, to: NaiveDateTime) -> Vec<Span> {
+pub fn within(spans: &[Span], from: NaiveDateTime, to: NaiveDateTime) -> Vec<Span> {
     spans.iter().filter_map(|span| span.cut(from, to, span.state)).collect()
 }
 
-pub fn pc_day(records: &[Activity], talk: &[Span], rules: &Rules, now: NaiveDateTime) -> PcDay {
-    pc_time(records, talk, rules, time::midnight(now), now)
+pub fn pc_day(recorded: &Recorded, rules: &Rules, now: NaiveDateTime) -> PcDay {
+    pc_time(recorded, rules, time::midnight(now), now)
 }
 
 /// Like a day, for any stretch of time. Segments count minutes from its start.
-pub fn pc_time(records: &[Activity], talk: &[Span], rules: &Rules, from: NaiveDateTime, to: NaiveDateTime) -> PcDay {
-    let talk = within(talk, from, to);
-    let spans = judged(&within(&app_spans(records, rules), from, to), &talk);
+pub fn pc_time(recorded: &Recorded, rules: &Rules, from: NaiveDateTime, to: NaiveDateTime) -> PcDay {
+    let spans = recorded.spans(rules, from, to);
+    let talk = add_up(&within(&recorded.talk, from, to));
+    let phone = if spans.is_empty() { 0 } else { add_up(&within(&recorded.phone, from, to)).distracted };
     let totals = add_up(&spans);
-    let mut day = PcDay { totals, score: totals.score(), talk: add_up(&talk), ..Default::default() };
+    let mut day = PcDay { totals, score: totals.score(), talk, phone, ..Default::default() };
     let minute = |at: NaiveDateTime| tenth((at - from).num_seconds() as f64 / 60.0);
     let segments =
         spans.iter().map(|span| Segment { state: span.state, start: minute(span.start), end: minute(span.end) });
     day.segments = merge(segments.collect());
     let mut apps = HashMap::new();
-    for item in records {
+    for item in &recorded.activity {
         let begin = item.start.max(from);
         let end = (item.start + Duration::seconds(item.seconds)).min(to);
         let used = (end - begin).num_seconds();
@@ -355,20 +412,19 @@ fn by_hour(spans: &[Span], mut each: impl FnMut(NaiveDateTime, State, i64)) {
 }
 
 /// Time by hour of the day, from 0 to 23, added up over every day.
-pub fn hours(records: &[Activity], talk: &[Span], rules: &Rules, from: NaiveDateTime, to: NaiveDateTime) -> Vec<Split> {
+pub fn hours(recorded: &Recorded, rules: &Rules, from: NaiveDateTime, to: NaiveDateTime) -> Vec<Split> {
     let mut hours = vec![Split::default(); 24];
-    let spans = judged(&within(&app_spans(records, rules), from, to), &within(talk, from, to));
-    by_hour(&spans, |at, state, seconds| hours[at.hour() as usize].add(state, seconds));
+    by_hour(&recorded.spans(rules, from, to), |at, state, seconds| hours[at.hour() as usize].add(state, seconds));
     hours
 }
 
-pub fn trends(records: &[Activity], talk: &[Span], rules: &Rules, now: NaiveDateTime) -> Trends {
+pub fn trends(recorded: &Recorded, rules: &Rules, now: NaiveDateTime) -> Trends {
     let today = now.date();
     let first = today - Duration::days(HEATMAP_DAYS - 1);
     let mut week: BTreeMap<NaiveDate, Split> =
         (0..WEEK_DAYS).map(|ago| (today - Duration::days(ago), Split::default())).collect();
     let mut heatmap = vec![vec![0; 24]; 7];
-    by_hour(&judged(&app_spans(records, rules), talk), |at, state, used| {
+    by_hour(&recorded.spans(rules, first.and_time(NaiveTime::MIN), now), |at, state, used| {
         if let Some(day) = week.get_mut(&at.date()) {
             day.add(state, used);
         }
@@ -676,6 +732,10 @@ mod tests {
         Activity { process: process.into(), title: title.into(), start, seconds }
     }
 
+    fn apps(activity: &[Activity]) -> Recorded {
+        Recorded { activity: activity.to_vec(), ..Default::default() }
+    }
+
     /// Alternating focus and distraction in the afternoon, calm mornings.
     fn several_days() -> Vec<Activity> {
         let mut records = Vec::new();
@@ -697,7 +757,7 @@ mod tests {
             record("notepad.exe", "", "2026-05-04T00:11:00", 540),
             record("steam.exe", "", "2026-05-04T01:00:00", 600),
         ];
-        let day = pc_day(&records, &[], &Rules::default(), at("2026-05-04T01:05:00"));
+        let day = pc_day(&apps(&records), &Rules::default(), at("2026-05-04T01:05:00"));
         assert_eq!(day.totals, Split { focused: 1140, neutral: 0, distracted: 300 });
         assert_eq!(day.segments.len(), 2);
         assert_eq!((day.segments[0].start, day.segments[0].end), (0.0, 20.0));
@@ -708,7 +768,7 @@ mod tests {
     #[test]
     fn a_record_across_midnight_counts_on_both_days() {
         let records = [record("code.exe", "", "2026-05-03T23:30:00", 3600)];
-        let trends = trends(&records, &[], &Rules::default(), at("2026-05-04T12:00:00"));
+        let trends = trends(&apps(&records), &Rules::default(), at("2026-05-04T12:00:00"));
         assert_eq!(trends.week.len(), 7);
         assert_eq!((trends.week[5].totals.focused, trends.week[6].totals.focused), (1800, 1800));
         // 3 May 2026 is a Sunday.
@@ -753,7 +813,7 @@ mod tests {
             record("chrome.exe", "Funny cats - YouTube - Google Chrome", "2026-05-04T09:00:00", 600),
             record("chrome.exe", "Pull requests - GitHub - Google Chrome", "2026-05-04T09:10:00", 300),
         ];
-        let day = pc_day(&records, &[], &Rules::default(), at("2026-05-04T10:00:00"));
+        let day = pc_day(&apps(&records), &Rules::default(), at("2026-05-04T10:00:00"));
         let names: Vec<_> = day.apps.iter().map(|app| app.name.as_str()).collect();
         assert_eq!(names, ["youtube", "chrome.exe"]);
     }
@@ -762,11 +822,40 @@ mod tests {
     fn a_day_includes_its_conversations() {
         let records = [record("code.exe", "", "2026-05-04T09:00:00", 600)];
         let talk = [span("09:08:00", "09:12:00", State::Distracted)];
-        let day = pc_day(&records, &talk, &Rules::default(), at("2026-05-04T10:00:00"));
+        let recorded = Recorded { activity: records.to_vec(), talk: talk.to_vec(), ..Default::default() };
+        let day = pc_day(&recorded, &Rules::default(), at("2026-05-04T10:00:00"));
         assert_eq!(day.totals, Split { focused: 480, neutral: 0, distracted: 240 });
         assert_eq!((day.score, day.talk.distracted, day.apps[0].seconds), (Some(67), 240, 600));
-        let week = trends(&records, &talk, &Rules::default(), at("2026-05-04T10:00:00")).week;
+        let week = trends(&recorded, &Rules::default(), at("2026-05-04T10:00:00")).week;
         assert_eq!((week[6].totals, week[6].score), (day.totals, day.score));
+    }
+
+    #[test]
+    fn only_distracting_phone_use_in_a_focus_session_counts() {
+        let used = |package: &str, start: &str, seconds| PhoneUse {
+            package: package.into(),
+            label: package.into(),
+            started_ms: time::epoch_ms(at(&format!("2026-05-04T{start}"))),
+            seconds,
+        };
+        let uses = [
+            used("Instagram", "08:58:00", 240),
+            used("Calculator", "09:05:00", 60),
+            used("TikTok", "09:01:00", 120),
+            used("Instagram", "11:00:00", 600),
+        ];
+        let focus = [(at("2026-05-04T09:00:00"), at("2026-05-04T09:25:00"))];
+        let now = at("2026-05-04T12:00:00");
+        let phone = phone_spans(&uses, &focus, &Rules::default(), now);
+        assert_eq!(phone, [span("09:00:00", "09:03:00", State::Distracted)], "cut to the session and joined");
+
+        let mut recorded = Recorded { phone, ..Default::default() };
+        let day = pc_day(&recorded, &Rules::default(), now);
+        assert_eq!((day.score, day.phone), (None, 0), "a phone alone gives no score");
+        recorded.activity = vec![record("code.exe", "", "2026-05-04T09:00:00", 1200)];
+        let day = pc_day(&recorded, &Rules::default(), now);
+        assert_eq!(day.totals, Split { focused: 1020, neutral: 0, distracted: 180 });
+        assert_eq!((day.score, day.phone), (Some(85), 180));
     }
 
     #[test]

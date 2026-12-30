@@ -10,6 +10,7 @@ import uuid
 
 from database import get_active_user_session, get_connection
 from focus_engine import classify_mobile_app
+from trends import merge_segments
 
 
 PAIRING_CODE_TTL_SECONDS = 5 * 60
@@ -222,6 +223,7 @@ def get_mobile_summary(now=None):
     apps = {}
     totals = {"focused": 0, "neutral": 0, "distracted": 0}
     during_seconds = 0
+    segments = []
     during_opens = 0
     for row in rows:
         begin = max(row["started_at_ms"], start_ms)
@@ -229,6 +231,11 @@ def get_mobile_summary(now=None):
         seconds = (finish - begin) // 1000
         state = classify_mobile_app(row["package"], row["app_label"])
         totals[state] += seconds
+        segments.append({
+            "state": state,
+            "start_minute": round((begin - start_ms) / 60000, 1),
+            "end_minute": round((finish - start_ms) / 60000, 1),
+        })
         app = apps.setdefault(row["package"], {
             "package": row["package"], "label": row["app_label"],
             "state": state, "seconds": 0,
@@ -248,6 +255,7 @@ def get_mobile_summary(now=None):
         "neutral_seconds": totals["neutral"],
         "distracted_seconds": totals["distracted"],
         "top_apps": sorted(apps.values(), key=lambda app: -app["seconds"])[:8],
+        "segments": merge_segments(segments),
         "during_focus": {
             "sessions": len(intervals),
             "opens": during_opens,

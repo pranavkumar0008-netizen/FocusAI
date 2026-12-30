@@ -23,7 +23,7 @@ cd mobile
 .\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
-The APK is written to `mobile\app\build\outputs\apk\debug\app-debug.apk`. To connect, open **Phone** in FocusAI on the PC, turn on **Phone connection**, choose **Connect a phone**, and scan the code from the Android app. Both devices must be on the same network.
+On Windows the APK is written to `%LOCALAPPDATA%\FocusAI-build\android\app\outputs\apk\debug\app-debug.apk`, outside OneDrive so syncing cannot lock the build. To connect, open **Phone** in FocusAI on the PC, turn on **Phone connection**, choose **Connect a phone**, and scan the code from the Android app. Both devices must be on the same network.
 
 Phone sync is off by default. It uses a separate HTTPS service on port 5443 that accepts only local addresses. The QR code contains a single-use code and the PC's certificate fingerprint, and the phone trusts only that certificate. Disconnecting a phone revokes its access and deletes its synced usage.
 

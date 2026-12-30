@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { formatClock, formatDuration, STATE_LABELS } from "../lib/format";
+import { formatDuration, STATE_LABELS } from "../lib/format";
 
 const STATES = ["focused", "neutral", "distracted"];
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -58,7 +58,7 @@ export function FocusHeatmap({ rows }) {
   const [active, setActive] = useState(null);
   const peak = Math.max(1, ...rows.flat());
   const describe = (day, hour) =>
-    `${WEEKDAYS[day]} ${String(hour).padStart(2, "0")}:00: ${formatDuration(rows[day][hour])} of focus`;
+    `${WEEKDAYS[day]}, ${hourLabel(hour)}: ${formatDuration(rows[day][hour])} of focus`;
   return (
     <figure className="chart">
       <div className="heatmap" role="img" aria-label="Focus time by weekday and hour. Stronger colour means more focus." onMouseLeave={() => setActive(null)}>
@@ -77,7 +77,7 @@ export function FocusHeatmap({ rows }) {
         ))}
         <span />
         {Array.from({ length: 24 }, (_, hour) => (
-          <b key={hour} className="muted">{hour % 6 === 0 ? `${hour}:00` : ""}</b>
+          <b key={hour} className="muted">{hour % 6 === 0 ? hourLabel(hour) : ""}</b>
         ))}
       </div>
       <Readout idle="Stronger colour means more focus. Point at a cell for details.">
@@ -87,25 +87,25 @@ export function FocusHeatmap({ rows }) {
   );
 }
 
-export function SessionTimeline({ sessions }) {
-  const [active, setActive] = useState(null);
+const hourLabel = (hour) => `${hour % 12 || 12} ${hour < 12 ? "am" : "pm"}`;
+
+export function BalanceBar({ focused, neutral, distracted }) {
+  const parts = { focused, neutral, distracted };
+  const shown = STATES.filter((state) => parts[state] > 0);
   return (
-    <figure className="chart">
-      <Legend />
-      <div className="timeline" onMouseLeave={() => setActive(null)}>
-        {sessions.map((session) => (
-          <button
-            key={session.id} type="button" className={session.state}
-            style={{ flexGrow: Math.max(1, session.duration_seconds) }}
-            aria-label={`${STATE_LABELS[session.state]}, ${formatDuration(session.duration_seconds)} from ${formatClock(session.start_time)}`}
-            onMouseEnter={() => setActive(session)} onFocus={() => setActive(session)} onBlur={() => setActive(null)}
-          />
-        ))}
+    <div className="balance">
+      <div className="balance-bar" aria-hidden="true">
+        {shown.map((state) => <i key={state} className={state} style={{ flexGrow: parts[state] }} />)}
       </div>
-      <Readout idle="Your last few stretches, oldest to newest.">
-        {active && `${STATE_LABELS[active.state]} · ${formatDuration(active.duration_seconds)} · ${formatClock(active.start_time)} to ${formatClock(active.end_time)}`}
-      </Readout>
-    </figure>
+      <ul>
+        {shown.map((state) => (
+          <li key={state}>
+            <strong>{formatDuration(parts[state])}</strong>
+            <span className="muted small"><i className={state} aria-hidden="true" />{STATE_LABELS[state]}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

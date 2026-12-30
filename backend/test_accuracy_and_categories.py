@@ -115,6 +115,11 @@ class TrendTests(TemporaryDatabaseTest):
         self.assertEqual(by_date["2026-03-04"], 1800)
         self.assertEqual(trends["focus_heatmap_seconds"][1][23], 1800)
         self.assertEqual(trends["focus_heatmap_seconds"][2][0], 1800)
+        self.assertEqual(trends["today"]["segments"], [
+            {"state": "focused", "start_minute": 0.0, "end_minute": 30.0},
+        ])
+        self.assertEqual(trends["today"]["longest_focus_seconds"], 1800)
+        self.assertEqual(trends["today"]["apps"][0]["seconds"], 1800)
         self.assertEqual(main.app.test_client().get("/api/trends").status_code, 200)
 
 

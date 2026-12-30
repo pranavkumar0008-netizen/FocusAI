@@ -8,8 +8,7 @@ function mainState(app) {
   return pairs.sort((a, b) => b[1] - a[1])[0][0];
 }
 
-export function Insights() {
-  const trends = usePolling("/api/trends", 60000);
+export function Insights({ trends }) {
   const history = usePolling("/api/distraction-dna", 60000);
   const forecast = usePolling("/api/predictive-focus", 60000);
   const dna = history.data;

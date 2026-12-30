@@ -3,7 +3,7 @@ import { downloadDataExport, getExportFilename, parseDataExport } from "../dataE
 import { postJson } from "../lib/api";
 import { Card, Choice, Message, Switch } from "../components/ui";
 
-export function Settings({ privacy, theme, setTheme, data, desktop }) {
+export function Settings({ privacy, theme, setTheme, data, desktop, scene, setScene, sceneOptions }) {
   const [message, setMessage] = useState(null);
   const [busy, setBusy] = useState(false);
   const settings = privacy.settings;
@@ -55,6 +55,10 @@ export function Settings({ privacy, theme, setTheme, data, desktop }) {
       )}
       <Card title="Appearance">
         <Choice label="Theme" value={theme} onChange={setTheme} options={["system", "light", "dark"].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))} />
+        <div className="field">
+          <p>Landscape</p>
+          <Choice label="Landscape" value={scene} onChange={setScene} options={sceneOptions} />
+        </div>
       </Card>
       <Card title="Keep activity for" hint="Older PC and phone activity is deleted automatically. Focus sessions are kept.">
         <Choice

@@ -1,62 +1,75 @@
 import { useState } from "react";
-import { Coffee, Sparkles } from "lucide-react";
+import { ArrowRight, Coffee, Smartphone, Sparkles } from "lucide-react";
 import { getDailyStatsDisplay } from "../focusStatus";
 import { CATEGORY_OPTIONS, formatDuration, friendlyApp, greeting } from "../lib/format";
 import { postJson } from "../lib/api";
-import { SessionTimeline } from "../components/charts";
-import { Timer } from "../components/Timer";
-import { Card, Choice, Empty, Message, Stat } from "../components/ui";
+import { AppBars, BalanceBar, WeekChart } from "../components/charts";
+import { Hero } from "../components/Hero";
+import { Card, Choice, Empty, Message } from "../components/ui";
 
-function Correction({ target, onSaved }) {
-  const [open, setOpen] = useState(false);
+function daySentence(daily, longest) {
+  if (!daily.available) return "Nothing recorded yet. Pick a length and make a start.";
+  if (daily.focusSeconds < 60) return "No focus time yet today. One short session is a good way in.";
+  const stretch = longest >= 60 ? ` Your best stretch was ${formatDuration(longest)}.` : "";
+  return `You have focused for ${formatDuration(daily.focusSeconds)} so far.${stretch}`;
+}
+
+function NowBadge({ assessment, activity, onSaved }) {
+  // Hold on to the activity being corrected while the choices are open.
+  const [target, setTarget] = useState(null);
   const [message, setMessage] = useState(null);
-  if (!target) return null;
+  const current = assessment.isFresh ? activity : null;
   const save = async (state) => {
     try {
       await postJson("/api/categories", { ...target, state });
-      setMessage({ text: "Saved. Your history now uses this too." });
-      setOpen(false);
+      setMessage({ text: "Saved. Past activity is updated too." });
+      setTarget(null);
       onSaved();
     } catch (error) {
       setMessage({ text: error.message, error: true });
     }
   };
   return (
-    <div className="correction">
-      {open ? (
-        <>
-          <span className="small">Always count <b>{target.pattern}</b> as</span>
+    <div className="now-badge">
+      <p>
+        <i className={assessment.status} aria-hidden="true" />
+        <span>{assessment.label}{current && ` in ${friendlyApp(current.process)}`}</span>
+        {current?.category_target && !target && (
+          <button type="button" className="link" onClick={() => { setTarget(current.category_target); setMessage(null); }}>Not right?</button>
+        )}
+      </p>
+      {target && (
+        <div className="correction">
+          <span>Always count <b>{target.pattern}</b> as</span>
           <Choice label="Correct category" options={CATEGORY_OPTIONS} value={null} onChange={save} />
-        </>
-      ) : (
-        <button type="button" className="link" onClick={() => { setOpen(true); setMessage(null); }}>
-          Is this wrong?
-        </button>
+          <button type="button" className="link" onClick={() => setTarget(null)}>Cancel</button>
+        </div>
       )}
       <Message error={message?.error}>{message?.text}</Message>
     </div>
   );
 }
 
-export function Today({ data, assessment, session, privacy, goTo }) {
-  const { activity, stats, sessions, intervention, phone } = data;
+export function Today({ data, assessment, session, privacy, goTo, now, scene, openFocus }) {
+  const { activity, stats, trends, intervention, phone } = data;
   const daily = getDailyStatsDisplay(stats.data, !stats.error);
-  const current = activity.data || {};
-  const suggestion = intervention.data?.should_intervene ? intervention.data : null;
-  const [suggestionError, setSuggestionError] = useState("");
-  const [target, setTarget] = useState(null);
+  const today = trends.data?.today;
   const phoneToday = phone.data?.today;
-  const minutes = privacy.settings?.default_focus_duration_minutes || 25;
-
-  // Keep the correction pointed at the activity the user was looking at.
-  const shownTarget = target || (assessment.isFresh ? current.category_target : null);
+  const suggestion = !session.active && intervention.data?.should_intervene ? intervention.data : null;
+  const [suggestionError, setSuggestionError] = useState("");
+  const neutral = (today?.segments || []).filter((item) => item.state === "neutral")
+    .reduce((sum, item) => sum + (item.end_minute - item.start_minute) * 60, 0);
+  const days = trends.data?.days || [];
 
   const accept = async () => {
     const ids = { intervention_id: suggestion.intervention_id, intervention_type: suggestion.type };
     const started = suggestion.type === "deep_focus"
-      ? await session.startFocus(minutes, ids)
+      ? await session.startFocus(privacy.settings?.default_focus_duration_minutes || 25, ids)
       : await session.startBreak(ids);
-    if (started) intervention.refresh();
+    if (started) {
+      intervention.refresh();
+      openFocus();
+    }
   };
   const dismiss = async () => {
     try {
@@ -70,30 +83,32 @@ export function Today({ data, assessment, session, privacy, goTo }) {
 
   return (
     <>
-      <header className="page-head">
-        <h1>{greeting()}</h1>
-        <p className="muted">{new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</p>
-      </header>
+      <Hero
+        scene={scene} session={session} privacy={privacy} now={now} onOpen={openFocus}
+        title={greeting(new Date(now).getHours())}
+        line={daySentence(daily, today?.longest_focus_seconds || 0)}
+        badge={<NowBadge assessment={assessment} activity={activity.data} onSaved={data.refreshHistory} />}
+        pc={today?.segments} phone={phoneToday?.segments}
+        center={(
+          <>
+            <span>Focus today</span>
+            <strong>{daily.available ? formatDuration(daily.focusSeconds) : "0m"}</strong>
+            {daily.focusSharePercent != null && <span>{daily.focusSharePercent}% focus share</span>}
+          </>
+        )}
+      />
 
       {assessment.status === "paused" && (
-        <Card className="notice">
-          <div>
-            <h2>Monitoring is paused</h2>
-            <p className="muted">Turn it on to see how you spend your time. Everything stays on your devices, and you can pause whenever you like.</p>
-          </div>
-          <button type="button" className="button primary" disabled={privacy.saving} onClick={() => privacy.setMonitoring(true)}>
-            Turn on monitoring
-          </button>
+        <div className="banner">
+          <p><strong>Monitoring is paused.</strong> Turn it on to fill in your day. Everything stays on your own devices.</p>
+          <button type="button" className="button primary" disabled={privacy.saving} onClick={() => privacy.setMonitoring(true)}>Turn on</button>
           <Message error>{privacy.error}</Message>
-        </Card>
+        </div>
       )}
-
       {suggestion && (
-        <Card className="notice">
-          <div>
-            <h2>{suggestion.type === "deep_focus" ? <Sparkles size={17} /> : <Coffee size={17} />} {suggestion.message}</h2>
-            <p className="muted small">{suggestion.reason}</p>
-          </div>
+        <div className="banner">
+          {suggestion.type === "deep_focus" ? <Sparkles size={20} /> : <Coffee size={20} />}
+          <p><strong>{suggestion.message}</strong><br /><span className="muted small">{suggestion.reason}</span></p>
           <div className="row">
             <button type="button" className="button primary" disabled={session.busy} onClick={accept}>
               {suggestion.type === "deep_focus" ? "Start focus" : "Take a break"}
@@ -101,68 +116,56 @@ export function Today({ data, assessment, session, privacy, goTo }) {
             <button type="button" className="button" onClick={dismiss}>Not now</button>
           </div>
           <Message error>{suggestionError}</Message>
-        </Card>
+        </div>
       )}
 
-      <div className="grid hero">
-        <Card className="center"><Timer session={session} defaultMinutes={minutes} onMinutesChange={privacy.setDefaultMinutes} /></Card>
-        <Card title="Right now">
-          <div className={`now ${assessment.status}`}>
-            <i aria-hidden="true" />
-            <div>
-              <strong>{assessment.label}</strong>
-              <p className="muted">{assessment.isFresh ? friendlyApp(current.process) : assessment.message}</p>
-            </div>
-          </div>
-          {assessment.isFresh && (
+      <div className="bento">
+        <Card title="Where today went" className="wide">
+          {daily.available ? (
             <>
-              <p className="small muted">{assessment.message}</p>
-              <div className="meter" role="meter" aria-label="Focus score" aria-valuemin={0} aria-valuemax={100} aria-valuenow={current.focus_score ?? 0}>
-                <span style={{ width: `${current.focus_score ?? 0}%` }} />
-              </div>
-              <p className="small muted">Focus score {current.focus_score ?? "--"} of 100</p>
+              <BalanceBar focused={daily.focusSeconds} neutral={neutral} distracted={daily.distractionSeconds} />
+              {today?.apps.length > 0 && (
+                <AppBars apps={today.apps.slice(0, 5).map((app) => ({ ...app, key: `${app.process}-${app.state}`, label: friendlyApp(app.process) }))} />
+              )}
             </>
+          ) : <Empty title="A blank page">Your apps will appear here as you work.</Empty>}
+        </Card>
+
+        <Card title="Phone" className="phone-card">
+          {phoneToday?.available ? (
+            <>
+              <p className="figure">{formatDuration(phoneToday.total_seconds)}</p>
+              <p className="muted">
+                {phoneToday.during_focus.opens > 0
+                  ? `${formatDuration(phoneToday.during_focus.seconds)} of it during focus sessions, across ${phoneToday.during_focus.opens} app ${phoneToday.during_focus.opens === 1 ? "open" : "opens"}.`
+                  : "None of it during focus sessions."}
+              </p>
+              <ul className="mini-list">
+                {phoneToday.top_apps.slice(0, 4).map((app) => (
+                  <li key={app.package}><i className={app.state} aria-hidden="true" /><span>{app.label}</span><b>{formatDuration(app.seconds)}</b></li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <div className="phone-empty">
+              <Smartphone size={30} strokeWidth={1.5} aria-hidden="true" />
+              <p>{phone.data?.devices?.length ? "No phone activity synced yet today." : "Add your phone to see its time on the inner ring."}</p>
+              <button type="button" className="button" onClick={() => goTo("phone")}>
+                {phone.data?.devices?.length ? "Phone settings" : "Connect phone"}
+              </button>
+            </div>
           )}
-          <div onFocusCapture={() => setTarget((held) => held || current.category_target)}>
-            <Correction
-              target={shownTarget}
-              onSaved={() => { setTarget(null); data.refreshHistory(); }}
-            />
-          </div>
+        </Card>
+
+        <Card
+          title="This week" className="full"
+          action={<button type="button" className="link" onClick={() => goTo("insights")}>All insights <ArrowRight size={14} /></button>}
+        >
+          {days.some((day) => day.focused + day.neutral + day.distracted > 0)
+            ? <WeekChart days={days} />
+            : <Empty title="The week starts here">Each day adds a column.</Empty>}
         </Card>
       </div>
-
-      <Card title="Today">
-        <div className="stats">
-          <Stat label="Focus" value={daily.available ? formatDuration(daily.focusSeconds) : "--"} />
-          <Stat label="Distracting" value={daily.available ? formatDuration(daily.distractionSeconds) : "--"} />
-          <Stat
-            label="Focus share" value={daily.focusSharePercent == null ? "--" : `${daily.focusSharePercent}%`}
-            note="of focus + distracting time"
-          />
-          <Stat
-            label="Phone" value={phoneToday?.available ? formatDuration(phoneToday.total_seconds) : "--"}
-            note={phone.data?.devices?.length ? "all apps" : undefined}
-          />
-        </div>
-        {phoneToday?.during_focus?.opens > 0 && (
-          <p className="insight">
-            You used your phone {phoneToday.during_focus.opens} {phoneToday.during_focus.opens === 1 ? "time" : "times"} during
-            today&apos;s focus sessions, for {formatDuration(phoneToday.during_focus.seconds)}.
-          </p>
-        )}
-        {phone.data && !phone.data.devices.length && (
-          <button type="button" className="link" onClick={() => goTo("phone")}>Connect your phone to see the full picture</button>
-        )}
-      </Card>
-
-      <Card title="Recent flow">
-        {sessions.data?.recent_sessions?.length ? (
-          <SessionTimeline sessions={sessions.data.recent_sessions} />
-        ) : (
-          <Empty title="Nothing recorded yet">Your focus and breaks will appear here as you work.</Empty>
-        )}
-      </Card>
     </>
   );
 }

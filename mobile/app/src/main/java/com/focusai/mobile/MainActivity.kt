@@ -17,26 +17,29 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,9 +49,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -62,32 +68,57 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import java.io.IOException
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.IOException
-import java.time.LocalDate
-import java.time.ZoneId
 
+private val Sun = Color(0xFFFFC24A)
+private val Ink = Color(0xFF1B1C33)
 private val Light = lightColorScheme(
-    primary = Color(0xFF2B7A5C), onPrimary = Color.White,
-    secondaryContainer = Color(0xFFD9E9E1), onSecondaryContainer = Color(0xFF1F2723),
-    background = Color(0xFFF5F6F3), onBackground = Color(0xFF1F2723),
-    surface = Color.White, onSurface = Color(0xFF1F2723),
-    surfaceVariant = Color(0xFFEEF0EC), onSurfaceVariant = Color(0xFF5C6761),
-    error = Color(0xFFA83B32),
+    primary = Color(0xFF29357C), onPrimary = Color.White,
+    secondaryContainer = Color(0xFFFFE3AE), onSecondaryContainer = Ink,
+    background = Color(0xFFEEF1F8), onBackground = Color(0xFF171C36),
+    surface = Color.White, onSurface = Color(0xFF171C36),
+    surfaceVariant = Color(0xFFE6EAF4), onSurfaceVariant = Color(0xFF565E7D),
+    error = Color(0xFFAD2C50),
 )
 private val Dark = darkColorScheme(
-    primary = Color(0xFF6CC7A3), onPrimary = Color(0xFF10201A),
-    secondaryContainer = Color(0xFF2B4239), onSecondaryContainer = Color(0xFFE6EBE8),
-    background = Color(0xFF131716), onBackground = Color(0xFFE6EBE8),
-    surface = Color(0xFF1B201E), onSurface = Color(0xFFE6EBE8),
-    surfaceVariant = Color(0xFF252B28), onSurfaceVariant = Color(0xFF9BA7A1),
-    error = Color(0xFFEE8F86),
+    primary = Sun, onPrimary = Ink,
+    secondaryContainer = Color(0xFF4A3D24), onSecondaryContainer = Color(0xFFFFE3AE),
+    background = Color(0xFF0B1024), onBackground = Color(0xFFEDF0FB),
+    surface = Color(0xFF141A33), onSurface = Color(0xFFEDF0FB),
+    surfaceVariant = Color(0xFF1E2643), onSurfaceVariant = Color(0xFFA3ACC9),
+    error = Color(0xFFFF8FA9),
 )
+
+/** The same landscape as the desktop app: sky from top to horizon, then three hills. */
+private data class Scene(val sky: List<Color>, val hills: List<Color>)
+
+private fun sceneFor(hour: Int) = when (hour) {
+    in 5..7 -> Scene(
+        listOf(Color(0xFF252A5E), Color(0xFF6A4A86), Color(0xFFE08A78)),
+        listOf(Color(0xFF63406F), Color(0xFF432F5F), Color(0xFF271F45)),
+    )
+    in 8..16 -> Scene(
+        listOf(Color(0xFF12497F), Color(0xFF276FA6), Color(0xFF8CC3D3)),
+        listOf(Color(0xFF347A86), Color(0xFF205C6C), Color(0xFF123F51)),
+    )
+    in 17..19 -> Scene(
+        listOf(Color(0xFF1B2052), Color(0xFF74396D), Color(0xFFE27955)),
+        listOf(Color(0xFF6A3560), Color(0xFF452650), Color(0xFF261A3C)),
+    )
+    else -> Scene(
+        listOf(Color(0xFF070B1F), Color(0xFF141D4B), Color(0xFF33407C)),
+        listOf(Color(0xFF1C2658), Color(0xFF121A42), Color(0xFF0A1030)),
+    )
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -273,24 +304,36 @@ private fun FocusScreen() {
                 Button(onClick = ::connect, enabled = !busy) { Text("Connect to PC") }
             }
         } else {
-            Section("Focus session") {
+            Landscape {
                 val active = running
                 if (active != null) {
                     Countdown(active)
-                    OutlinedButton(
-                        onClick = { session("/sync/session/end") }, enabled = !busy,
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    Button(
+                        onClick = { session("/sync/session/end") }, enabled = !busy, colors = glassButton(),
                     ) { Text(if (active.isBreak) "End break" else "End session") }
                 } else {
+                    Text("Make some time", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                    Text("The same timer runs on your PC.")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(25, 45, 60).forEach {
-                            FilterChip(selected = minutes == it, onClick = { minutes = it }, label = { Text("$it min") })
+                            FilterChip(
+                                selected = minutes == it, onClick = { minutes = it }, label = { Text("$it min") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = Glass, labelColor = Color.White,
+                                    selectedContainerColor = Color.White, selectedLabelColor = Ink,
+                                ),
+                                border = null,
+                            )
                         }
                     }
                     Button(
                         onClick = { session("/sync/session/start", JSONObject().put("duration_minutes", minutes)) },
                         enabled = !busy && state != null,
-                    ) { Text("Start on phone and PC") }
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Sun, contentColor = Ink,
+                            disabledContainerColor = Glass, disabledContentColor = Color.White,
+                        ),
+                    ) { Text(if (state == null) "Waiting for your PC" else "Start focus") }
                 }
             }
         }
@@ -367,7 +410,7 @@ private fun FocusScreen() {
 @Composable
 private fun Section(title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Card(
-        Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -395,15 +438,48 @@ private fun Countdown(session: RunningSession) {
         }
     }
     val left = ((session.endsAtElapsed - now) / 1000).coerceIn(0, session.totalSeconds)
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(
-            progress = { left.toFloat() / session.totalSeconds.coerceAtLeast(1) },
-            modifier = Modifier.size(190.dp), strokeWidth = 8.dp, strokeCap = StrokeCap.Round,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+    Text(if (session.isBreak) "Rest your eyes." else "One thing at a time.")
+    Text(
+        "%02d:%02d".format(left / 60, left % 60),
+        style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Bold,
+    )
+    LinearProgressIndicator(
+        progress = { 1f - left.toFloat() / session.totalSeconds.coerceAtLeast(1) },
+        modifier = Modifier.fillMaxWidth().height(8.dp), color = Sun, trackColor = Glass, strokeCap = StrokeCap.Round,
+    )
+}
+
+private val Glass = Color(0x99080C20)
+
+@Composable
+private fun glassButton() = ButtonDefaults.buttonColors(
+    containerColor = Glass, contentColor = Color.White,
+    disabledContainerColor = Glass, disabledContentColor = Color.White,
+)
+
+@Composable
+private fun Landscape(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val scene = sceneFor(LocalTime.now().hour)
+    CompositionLocalProvider(LocalContentColor provides Color.White) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).drawBehind {
+                drawRect(Brush.verticalGradient(scene.sky))
+                // Each hill: where its edge starts, dips and ends, as a share of the height.
+                val edges = listOf(listOf(0.72f, 0.56f, 0.70f), listOf(0.80f, 0.88f, 0.76f), listOf(0.92f, 0.84f, 0.90f))
+                edges.forEachIndexed { index, (start, bend, end) ->
+                    drawPath(
+                        Path().apply {
+                            moveTo(0f, size.height * start)
+                            quadraticTo(size.width * 0.5f, size.height * bend, size.width, size.height * end)
+                            lineTo(size.width, size.height)
+                            lineTo(0f, size.height)
+                            close()
+                        },
+                        scene.hills[index],
+                    )
+                }
+            }.heightIn(min = 300.dp).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), content = content,
         )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("%02d:%02d".format(left / 60, left % 60), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
-            Text(if (session.isBreak) "Break" else "Focusing", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
     }
 }

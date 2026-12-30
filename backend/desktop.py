@@ -24,8 +24,21 @@ logger = logging.getLogger("focusai")
 
 
 def tray_image():
-    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    ImageDraw.Draw(image).ellipse((7, 7, 57, 57), outline=(47, 143, 107, 255), width=13)
+    # Drawn large so the Windows icon stays sharp at every size.
+    image = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    scene = Image.new("RGBA", (256, 256))
+    draw = ImageDraw.Draw(scene)
+    for y in range(256):
+        mix = y / 255
+        draw.line((0, y, 256, y), fill=(
+            round(44 + 110 * mix), round(94 + 4 * mix), round(156 - 6 * mix), 255,
+        ))
+    draw.ellipse((66, 62, 190, 186), fill=(255, 194, 74, 255))
+    draw.ellipse((-70, 150, 200, 420), fill=(20, 26, 51, 255))
+    draw.ellipse((100, 164, 360, 424), fill=(20, 26, 51, 255))
+    mask = Image.new("L", (256, 256), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, 255, 255), radius=68, fill=255)
+    image.paste(scene, (0, 0), mask)
     return image
 
 

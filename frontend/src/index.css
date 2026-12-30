@@ -1,34 +1,36 @@
 :root {
   color-scheme: light;
-  --bg: #f5f6f3;
+  --bg: #eef1f8;
   --surface: #ffffff;
-  --sunken: #eef0ec;
-  --line: #dfe3dc;
-  --text: #1f2723;
-  --muted: #5c6761;
-  --accent: #2b7a5c;
-  --on-accent: #ffffff;
-  --focused: #2f8f6b;
-  --neutral: #b9c0bb;
-  --distracted: #d9762b;
-  --danger: #a83b32;
-  --radius: 16px;
+  --sunken: #e6eaf4;
+  --line: #d5dbea;
+  --text: #171c36;
+  --muted: #565e7d;
+  --accent: #29357c;
+  --sun: #ffc24a;
+  --on-sun: #1b1c33;
+  --focused: #b5790a;
+  --neutral: #aab2c8;
+  --distracted: #c93a68;
+  --good: #2f8f6b;
+  --danger: #ad2c50;
+  --display: "Bricolage Grotesque Variable", "Segoe UI Variable Display", "Segoe UI", sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #131716; --surface: #1b201e; --sunken: #252b28; --line: #2f3733;
-    --text: #e6ebe8; --muted: #9ba7a1; --accent: #6cc7a3; --on-accent: #10201a;
-    --focused: #3fa57f; --neutral: #59635e; --distracted: #d07a35; --danger: #ee8f86;
+    --bg: #0b1024; --surface: #141a33; --sunken: #1e2643; --line: #29325465;
+    --text: #edf0fb; --muted: #a3acc9; --accent: #ffcf70;
+    --focused: #cc8d14; --neutral: #59638a; --distracted: #d9486f; --good: #58c398; --danger: #ff8fa9;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #131716; --surface: #1b201e; --sunken: #252b28; --line: #2f3733;
-  --text: #e6ebe8; --muted: #9ba7a1; --accent: #6cc7a3; --on-accent: #10201a;
-  --focused: #3fa57f; --neutral: #59635e; --distracted: #d07a35; --danger: #ee8f86;
+  --bg: #0b1024; --surface: #141a33; --sunken: #1e2643; --line: #29325465;
+  --text: #edf0fb; --muted: #a3acc9; --accent: #ffcf70;
+  --focused: #cc8d14; --neutral: #59638a; --distracted: #d9486f; --good: #58c398; --danger: #ff8fa9;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -36,13 +38,14 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.55 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font: 15px/1.55 "Instrument Sans Variable", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
-button:disabled { cursor: not-allowed; opacity: 0.5; }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
 h1, h2, p, ul, ol, figure { margin: 0; }
-h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
-h2 { font-size: 16px; font-weight: 600; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1 { font: 700 40px/1.05 var(--display); letter-spacing: -0.03em; }
+h2 { font: 650 19px/1.25 var(--display); letter-spacing: -0.01em; }
+:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
+::selection { background: var(--sun); color: var(--on-sun); }

@@ -94,7 +94,7 @@ The default SQLite database is stored at `%LOCALAPPDATA%\FocusAI\focusai.db`; `F
 
 In **Settings**, **Export My Data** downloads the documented stored activity and focus/break session records as JSON. The export includes synced phone usage and excludes window titles, voice transcripts/audio, browser context, transient recommendation state, and database details. Missing session measurements remain unavailable. Activity retention defaults to 90 days and supports 30, 90, 180, or 365 days; cleanup applies to closed automatic activity records, while focus-session records are retained. **Delete activity history** removes automatic PC and phone activity records and preserves user-controlled session history.
 
-Browser context is optional and requires enabling the Chrome extension; the extension sends active-tab context to the local backend for normalization. Voice analysis is optional and follows the browser's speech-recognition and permission behavior; transcript text is submitted only after the user chooses **Analyze Voice** and is not persisted by FocusAI. FocusAI does not collect raw keystrokes, raw audio, or full browsing history.
+Browser context is optional and requires enabling the Chrome extension; the extension sends active-tab context to the local backend for normalization. Voice analysis is optional. The desktop app recognises speech on the PC; in a browser without the desktop packages it follows that browser's speech-recognition and permission behavior. Transcript text is analysed only after the user chooses **Check what I said** and is not persisted by FocusAI. FocusAI does not collect raw keystrokes, save audio, or collect full browsing history.
 
 ## Troubleshooting
 

@@ -38,7 +38,7 @@ class BaselineAvailabilityTests(unittest.TestCase):
             _activity(1, duration=0),
             _activity(2, duration=-1),
             _activity(3, duration="invalid"),
-            _activity(4, duration=601),
+            _activity(4, duration=4 * 60 * 60 + 1),
         ]
         with patch.object(baseline, "get_activity_history", return_value=records):
             result = baseline.calculate_baseline()
@@ -109,7 +109,7 @@ class DailyStatsAvailabilityTests(unittest.TestCase):
         self.assertFalse(empty["available"])
         self.assertEqual(empty["observed_record_count"], 0)
 
-        for duration in (0, -3, 601):
+        for duration in (0, -3, 4 * 60 * 60 + 1):
             self._insert("Code.exe", "project", duration)
         invalid = database.get_today_stats()
         self.assertFalse(invalid["available"])

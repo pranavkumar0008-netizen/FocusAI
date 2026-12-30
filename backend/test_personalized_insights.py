@@ -121,7 +121,7 @@ class PersonalizedInsightAggregationTests(unittest.TestCase):
             {"id": 3, "process": "bad.exe", "start_time": None, "end_time": "2026-01-01T10:02:00", "duration_seconds": 10},
             {"id": 4, "process": "negative.exe", "start_time": "2026-01-01T10:03:00", "end_time": "2026-01-01T10:02:00", "duration_seconds": -10},
             {"id": 5, "process": "zero.exe", "start_time": "2026-01-01T10:03:00", "end_time": "2026-01-01T10:03:00", "duration_seconds": 0},
-            _activity("stale.exe", "title", "2026-01-01T10:04:00", 601, 6),
+            _activity("stale.exe", "title", "2026-01-01T10:04:00", 4 * 60 * 60 + 1, 6),
         ]
 
         result = build_distraction_dna(activities)
@@ -130,7 +130,7 @@ class PersonalizedInsightAggregationTests(unittest.TestCase):
         self.assertEqual(result["data_quality"]["excluded_open_records"], 1)
         self.assertEqual(result["data_quality"]["excluded_invalid_timestamp_records"], 1)
         self.assertEqual(result["data_quality"]["excluded_invalid_duration_records"], 2)
-        self.assertEqual(result["data_quality"]["excluded_stale_records_over_600_seconds"], 1)
+        self.assertEqual(result["data_quality"]["excluded_stale_records"], 1)
 
     def test_overlapping_records_are_clipped_for_new_usage_totals(self):
         activities = [

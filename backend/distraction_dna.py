@@ -7,6 +7,7 @@ import threading
 import time
 
 from baseline import (
+    MAX_ACTIVITY_DURATION_SECONDS,
     build_sessions,
     classify_activity,
     get_activity_history,
@@ -384,7 +385,7 @@ def _prepare_activities(activities):
         "activity_records_total": len(activities),
         "activity_records_used": 0,
         "excluded_open_records": 0,
-        "excluded_stale_records_over_600_seconds": 0,
+        "excluded_stale_records": 0,
         "excluded_invalid_duration_records": 0,
         "excluded_invalid_timestamp_records": 0,
         "overlap_adjusted_records": 0,
@@ -400,8 +401,8 @@ def _prepare_activities(activities):
             quality["excluded_invalid_duration_records"] += 1
             continue
 
-        if duration > 600:
-            quality["excluded_stale_records_over_600_seconds"] += 1
+        if duration > MAX_ACTIVITY_DURATION_SECONDS:
+            quality["excluded_stale_records"] += 1
             continue
 
         if activity.get("end_time") is None:
@@ -898,7 +899,7 @@ def _build_distraction_aggregates(
         "data_quality": {
             **quality,
             "application_usage_records": len(usage_records),
-            "duration_limit_seconds": 600,
+            "duration_limit_seconds": MAX_ACTIVITY_DURATION_SECONDS,
             "session_gap_limit_seconds": MAX_SESSION_GAP_SECONDS,
             "minimum_personal_pattern_samples": MIN_PATTERN_SAMPLES,
             "minimum_personal_pattern_days": MIN_PATTERN_DAYS,

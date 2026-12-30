@@ -1,5 +1,6 @@
 import copy
 import ipaddress
+import logging
 import os
 import re
 import sys
@@ -39,15 +40,27 @@ from database import (
     get_privacy_export_records,
     close_open_activity,
     close_open_activity_at_last_observation,
+    close_open_activity_for_idle,
     ACTIVITY_RETENTION_OPTIONS,
     FOCUS_DURATION_OPTIONS,
 )
 
-from focus_engine import classify_activity
+from focus_engine import (
+    activity_target,
+    classify_activity,
+    is_media_activity,
+)
+from logging_config import configure_logging
 
 from focus_score import calculate_focus_score
 
 from focus_reasoning import generate_focus_reason
+
+from device_routes import (
+    register_device_routes,
+    start_phone_sync_if_enabled,
+    stop_phone_sync,
+)
 
 from input_tracker import (
     start_input_tracking,
@@ -105,13 +118,21 @@ from intervention_engine import (
 
 
 app = Flask(__name__)
+logger = logging.getLogger("focusai")
+
+# Without input for this long the user is treated as away. Watching a video
+# legitimately involves no input, so it is allowed much longer.
+IDLE_AWAY_SECONDS = 5 * 60
+MEDIA_IDLE_AWAY_SECONDS = 45 * 60
 
 
 def frontend_dist_directory():
     """Return the production React build directory when it has been built."""
-    dist_directory = (
-        Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    # PyInstaller unpacks bundled files under sys._MEIPASS.
+    root = Path(
+        getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parent.parent
     )
+    dist_directory = root / "frontend" / "dist"
     return dist_directory if (dist_directory / "index.html").is_file() else None
 
 
@@ -365,7 +386,7 @@ def run_retention_maintenance(stop_event):
             if deleted:
                 invalidate_distraction_dna_cache()
         except Exception:
-            print("Activity retention cleanup failed.")
+            logger.exception("Activity retention cleanup failed.")
 
 
 def _start_monitoring_workers_locked():
@@ -502,6 +523,7 @@ def shutdown_app_services(join_timeout=3):
 
     with _services_lock:
         shutdown_incomplete = False
+        stop_phone_sync()
         try:
             if _service_threads or _monitoring_enabled:
                 try:
@@ -573,7 +595,7 @@ def get_cached_baseline():
 
         except Exception:
 
-            print("Baseline calculation failed.")
+            logger.exception("Baseline calculation failed.")
 
 
     # --------------------------------------------------------
@@ -610,6 +632,33 @@ def persist_deep_focus_result(result):
     if session_id is None:
         return False
     return save_user_session_deep_focus_metrics(session_id, result)
+
+
+def _record_user_away(process, idle_seconds):
+    """Stop counting activity while the user is away from the computer."""
+    global behavior_session_start, behavior_session_state
+
+    close_open_activity_for_idle(idle_seconds)
+    behavior_session_start = None
+    behavior_session_state = None
+    away = _empty_behavior_after_activity_deletion()
+    away.update({
+        "process": process,
+        "title": "Away from the computer",
+        "status": "idle",
+        "updated_at": time.time(),
+        "idle_seconds": idle_seconds,
+    })
+    try:
+        # Time away is neutral: it is neither focus nor a distraction.
+        persist_deep_focus_result(observe_focus_session(
+            get_active_user_session(), "neutral", 0, get_app_switch_count(),
+        ))
+    except Exception:
+        logger.exception("Deep Focus measurement update failed.")
+    with current_behavior_lock:
+        current_behavior_cache.clear()
+        current_behavior_cache.update(away)
 
 
 def collect_current_behavior():
@@ -669,6 +718,15 @@ def collect_current_behavior():
         "title",
         "Unknown"
     )
+
+    idle_now = get_idle_seconds()
+    away_after = (
+        MEDIA_IDLE_AWAY_SECONDS
+        if is_media_activity(process, title) else IDLE_AWAY_SECONDS
+    )
+    if idle_now >= away_after:
+        _record_user_away(process, idle_now)
+        return
 
     # Browser context is optional and is only considered while Chrome is the
     # foreground process. Its store retains a normalized domain in memory;
@@ -948,7 +1006,7 @@ def collect_current_behavior():
 
     except Exception:
 
-        print("AI reasoning calculation failed.")
+        logger.exception("AI reasoning calculation failed.")
 
         ai_reasoning = {
             "state": "uncertain",
@@ -991,6 +1049,9 @@ def collect_current_behavior():
 
         "voice_context":
             voice_evidence_store.get(),
+
+        "category_target":
+            activity_target(process, title),
 
         "browser_context":
             browser_context,
@@ -1036,7 +1097,7 @@ def collect_current_behavior():
         )
         persist_deep_focus_result(deep_focus_result)
     except Exception:
-        print("Deep Focus measurement update failed.")
+        logger.exception("Deep Focus measurement update failed.")
 
 
     # ========================================================
@@ -1072,7 +1133,7 @@ def start_behavior_collector(stop_event=None):
 
         except Exception:
 
-            print("Behavior collector cycle failed.")
+            logger.exception("Behavior collector cycle failed.")
 
 
         # ----------------------------------------------------
@@ -1385,6 +1446,43 @@ def browser_context_revision_api():
     return jsonify(response)
 
 
+def begin_focus_session(duration_minutes):
+    """Start a focus timer and its measurements, from the PC or a phone."""
+    session = start_user_session("focus", duration_minutes * 60)
+    if session is None:
+        return None
+    behavior = get_current_behavior()
+    behavior_fresh = is_current_behavior_fresh(behavior)
+    start_focus_tracking(
+        session,
+        behavior.get("focus_state", "neutral") if behavior_fresh else "neutral",
+        behavior.get("focus_score", 0) if behavior_fresh else 0,
+        get_app_switch_count(),
+        observation_is_fresh=behavior_fresh,
+    )
+    return session
+
+
+def end_active_session():
+    """End the timer; return (session, measured result) or None."""
+    session = end_user_session()
+    if session is None:
+        return None
+    result = None
+    if session.get("session_type") == "focus":
+        behavior = get_current_behavior()
+        behavior_fresh = is_current_behavior_fresh(behavior)
+        result = finish_focus_tracking(
+            session,
+            behavior.get("focus_state", "neutral") if behavior_fresh else "neutral",
+            behavior.get("focus_score", 0) if behavior_fresh else 0,
+            get_app_switch_count(),
+            observation_is_fresh=(behavior_fresh and _monitoring_enabled),
+        )
+        persist_deep_focus_result(result)
+    return session, result
+
+
 @app.route("/api/user-session/start", methods=["POST"])
 def start_focus_session():
 
@@ -1406,13 +1504,11 @@ def start_focus_session():
     ):
         return jsonify({"error": "That intervention is no longer active."}), 409
 
-    session = start_user_session("focus", duration_minutes * 60)
+    session = begin_focus_session(duration_minutes)
 
     if session is None:
         return jsonify({"error": "A timer is already active."}), 409
 
-    behavior = get_current_behavior()
-    behavior_fresh = is_current_behavior_fresh(behavior)
     intervention_accepted = False
     if intervention_id is not None:
         intervention_accepted = accept_intervention(
@@ -1420,13 +1516,6 @@ def start_focus_session():
             data.get("intervention_type"),
             session,
         )
-    start_focus_tracking(
-        session,
-        behavior.get("focus_state", "neutral") if behavior_fresh else "neutral",
-        behavior.get("focus_score", 0) if behavior_fresh else 0,
-        get_app_switch_count(),
-        observation_is_fresh=behavior_fresh,
-    )
 
     return jsonify({
         "session": session,
@@ -1468,23 +1557,10 @@ def start_break_session():
 @app.route("/api/user-session/end", methods=["POST"])
 def finish_user_session():
 
-    session = end_user_session()
-
-    if session is None:
+    ended = end_active_session()
+    if ended is None:
         return jsonify({"error": "There is no active timer to end."}), 404
-
-    deep_focus_result = None
-    if session.get("session_type") == "focus":
-        behavior = get_current_behavior()
-        behavior_fresh = is_current_behavior_fresh(behavior)
-        deep_focus_result = finish_focus_tracking(
-            session,
-            behavior.get("focus_state", "neutral") if behavior_fresh else "neutral",
-            behavior.get("focus_score", 0) if behavior_fresh else 0,
-            get_app_switch_count(),
-            observation_is_fresh=(behavior_fresh and _monitoring_enabled),
-        )
-        persist_deep_focus_result(deep_focus_result)
+    session, deep_focus_result = ended
 
     return jsonify({
         "session": session,
@@ -1933,11 +2009,28 @@ def dismiss_current_intervention():
     return jsonify(result), (200 if result["accepted"] else 409)
 
 
+def refresh_derived_history():
+    """Recalculate cached analytics after the user's categories change."""
+    global baseline_cache, last_baseline_update
+    baseline_cache = None
+    last_baseline_update = 0
+    invalidate_distraction_dna_cache()
+
+
 # ============================================================
 # START SERVER
 # ============================================================
 
+register_device_routes(
+    app,
+    on_categories_changed=refresh_derived_history,
+    start_focus=begin_focus_session,
+    end_focus=end_active_session,
+)
+
+
 if __name__ == "__main__":
+    configure_logging()
     if getattr(sys, "frozen", False):
         from waitress import create_server
 
@@ -1951,6 +2044,7 @@ if __name__ == "__main__":
             try:
                 start_app_services()
                 services_started = True
+                start_phone_sync_if_enabled()
                 print("FocusAI is running locally at http://127.0.0.1:5000")
                 print("Open that address in your browser. Close this window to stop FocusAI.")
                 server.run()
@@ -1963,6 +2057,7 @@ if __name__ == "__main__":
                 server.close()
     else:
         start_app_services()
+        start_phone_sync_if_enabled()
         try:
             app.run(
                 host="127.0.0.1",

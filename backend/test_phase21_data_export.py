@@ -101,6 +101,7 @@ class PrivacyDataExportTests(unittest.TestCase):
         self.assertEqual(payload["format_version"], 1)
         self.assertEqual(payload["data"], {
             "activity_records": [],
+            "mobile_usage": [],
             "user_sessions": [],
         })
         self.assertEqual(response.mimetype, "application/json")
@@ -276,7 +277,7 @@ class PrivacyDataExportTests(unittest.TestCase):
     def test_read_only_export_path_does_not_create_missing_database(self):
         self.database_file.unlink()
         result = database.get_privacy_export_records()
-        self.assertEqual(result, {"activity_records": [], "user_sessions": []})
+        self.assertEqual(result, {"activity_records": [], "user_sessions": [], "mobile_usage": []})
         self.assertFalse(self.database_file.exists())
 
 

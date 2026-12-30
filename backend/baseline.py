@@ -1,7 +1,14 @@
+from bisect import bisect_left, bisect_right
 import sqlite3
 from datetime import datetime
 from statistics import mean
 from database_path import resolve_database_path
+from focus_engine import classify_activity
+
+
+# The collector closes a record when the user goes idle or observation stops,
+# so long records are real. This only rejects implausible or corrupted rows.
+MAX_ACTIVITY_DURATION_SECONDS = 4 * 60 * 60
 
 
 # ============================================================
@@ -37,118 +44,6 @@ def get_activity_history():
 
 
 # ============================================================
-# ACTIVITY CLASSIFICATION
-# ============================================================
-
-def classify_activity(process, window_title):
-
-    process = (process or "").lower()
-
-    window_title = (
-        window_title or ""
-    ).lower()
-
-
-    focused_apps = {
-
-        "code.exe",
-        "pycharm64.exe",
-        "idea64.exe",
-        "devenv.exe",
-        "notepad.exe",
-
-    }
-
-
-    distracting_apps = {
-
-        "chrome.exe",
-        "msedge.exe",
-        "firefox.exe",
-        "opera.exe",
-
-    }
-
-
-    distracting_keywords = {
-
-        "youtube",
-        "instagram",
-        "facebook",
-        "twitter",
-        "x.com",
-        "reddit",
-        "netflix",
-        "twitch",
-        "prime video",
-        "hotstar",
-        "disney+",
-
-    }
-
-
-    focused_keywords = {
-
-        "github",
-        "stackoverflow",
-        "stack overflow",
-        "google docs",
-        "google drive",
-        "google sheets",
-        "google slides",
-        "notion",
-        "leetcode",
-        "hackerrank",
-        "geeksforgeeks",
-        "w3schools",
-        "kaggle",
-        "coursera",
-        "udemy",
-        "chatgpt",
-
-    }
-
-
-    # --------------------------------------------------------
-    # Focused applications
-    # --------------------------------------------------------
-
-    if process in focused_apps:
-
-        return "focused"
-
-
-    # --------------------------------------------------------
-    # Browser activity
-    # --------------------------------------------------------
-
-    if process in distracting_apps:
-
-        for keyword in distracting_keywords:
-
-            if keyword in window_title:
-
-                return "distracted"
-
-
-        for keyword in focused_keywords:
-
-            if keyword in window_title:
-
-                return "focused"
-
-
-        return "neutral"
-
-
-    # --------------------------------------------------------
-    # Everything else
-    # --------------------------------------------------------
-
-    return "neutral"
-
-
-# ============================================================
 # VALID ACTIVITY DURATION
 # ============================================================
 
@@ -174,16 +69,7 @@ def get_valid_duration(activity):
         return 0
 
 
-    # --------------------------------------------------------
-    # Protection against stale / corrupted records
-    #
-    # A single activity record should not normally represent
-    # many hours of continuous activity.
-    # --------------------------------------------------------
-
-    MAX_ACTIVITY_DURATION = 600
-
-    if duration > MAX_ACTIVITY_DURATION:
+    if duration > MAX_ACTIVITY_DURATION_SECONDS:
 
         return 0
 
@@ -430,6 +316,25 @@ def calculate_historical_switch_behavior(
     }
 
 
+    # Index activities by start time once instead of rescanning the full
+    # history for every session.
+    indexed = []
+    for position, activity in enumerate(activities):
+        try:
+            started = datetime.fromisoformat(activity["start_time"])
+        except Exception:
+            continue
+        if get_valid_duration(activity) > 0:
+            indexed.append((started, position))
+    try:
+        indexed.sort()
+    except TypeError:
+        # Mixed naive/aware timestamps cannot be ordered against each other.
+        indexed = [item for item in indexed if item[0].tzinfo is None]
+        indexed.sort()
+    start_times = [item[0] for item in indexed]
+
+
     total_switches = 0
 
     max_switches_in_session = 0
@@ -463,41 +368,15 @@ def calculate_historical_switch_behavior(
             continue
 
 
-        session_activities = []
-
-
-        for activity in activities:
-
-            try:
-
-                activity_start = (
-                    datetime.fromisoformat(
-                        activity[
-                            "start_time"
-                        ]
-                    )
-                )
-
-            except Exception:
-
-                continue
-
-
-            if (
-                start
-                <= activity_start
-                <= end
-            ):
-
-                duration = get_valid_duration(
-                    activity
-                )
-
-                if duration > 0:
-
-                    session_activities.append(
-                        activity
-                    )
+        try:
+            first = bisect_left(start_times, start)
+            last = bisect_right(start_times, end)
+        except TypeError:
+            continue
+        session_activities = [
+            activities[position]
+            for position in sorted(item[1] for item in indexed[first:last])
+        ]
 
 
         session_switches = 0

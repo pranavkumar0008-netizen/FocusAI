@@ -1,4 +1,6 @@
+import copy
 import sqlite3
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -8,7 +10,12 @@ from baseline import (
     get_valid_duration,
 )
 
-from focus_engine import classify_activity
+from focus_engine import (
+    STATES,
+    classify_activity,
+    custom_rules_version,
+    set_custom_rules,
+)
 from database_path import (
     database_path_without_migration,
     resolve_database_path,
@@ -21,7 +28,10 @@ DEFAULT_FOCUS_DURATION_MINUTES = 25
 FOCUS_DURATION_OPTIONS = (25, 45, 60)
 SQLITE_TIMEOUT_SECONDS = 5.0
 SQLITE_BUSY_TIMEOUT_MS = 5000
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# The collector writes about once per second. A larger gap means the PC slept
+# or observation stalled, so that time must not be counted as activity.
+MAX_OBSERVATION_GAP_SECONDS = 30
 
 EXPORT_ACTIVITY_FIELDS = (
     "id", "process", "start_time", "end_time", "duration_seconds",
@@ -41,7 +51,7 @@ def get_privacy_export_records():
     """Read the approved export fields from the existing DB without side effects."""
     database_path = database_path_without_migration()
     if not database_path.is_file():
-        return {"activity_records": [], "user_sessions": []}
+        return {"activity_records": [], "user_sessions": [], "mobile_usage": []}
 
     uri = database_path.as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT_SECONDS)
@@ -66,7 +76,12 @@ def get_privacy_export_records():
         session_rows = conn.execute(
             f"SELECT {session_columns} FROM user_sessions ORDER BY id ASC"
         ).fetchall()
+        mobile_rows = conn.execute(
+            "SELECT record_id, device_id, package, app_label, started_at_ms, "
+            "duration_seconds FROM mobile_usage ORDER BY started_at_ms, record_id"
+        ).fetchall() if "mobile_usage" in tables else []
         return {
+            "mobile_usage": [dict(row) for row in mobile_rows],
             "activity_records": [
                 {field: row[field] for field in EXPORT_ACTIVITY_FIELDS}
                 for row in activity_rows
@@ -260,6 +275,48 @@ def init_database():
             "ON user_sessions (status, started_at)"
         )
 
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS category_rules (
+            kind TEXT NOT NULL CHECK (kind IN ('app', 'site')),
+            pattern TEXT NOT NULL,
+            state TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (kind, pattern)
+        )
+        """)
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS devices (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL,
+            paired_at TEXT NOT NULL,
+            last_seen_at TEXT
+        )
+        """)
+        # Phone times are UTC epoch milliseconds so they never depend on the
+        # timezone of either device.
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS mobile_usage (
+            device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            record_id TEXT NOT NULL,
+            package TEXT NOT NULL,
+            app_label TEXT NOT NULL,
+            started_at_ms INTEGER NOT NULL,
+            duration_seconds INTEGER NOT NULL,
+            PRIMARY KEY (device_id, record_id)
+        )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mobile_usage_started "
+            "ON mobile_usage (started_at_ms)"
+        )
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """)
+
         current_version = conn.execute("PRAGMA user_version").fetchone()[0]
         if current_version < SCHEMA_VERSION:
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -267,6 +324,73 @@ def init_database():
         conn.commit()
     finally:
         conn.close()
+    load_category_rules()
+
+
+def get_app_setting(key, default=None):
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?", (key,)
+        ).fetchone()
+        return row["value"] if row else default
+    finally:
+        conn.close()
+
+
+def set_app_setting(key, value):
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_category_rules():
+    conn = get_connection()
+    try:
+        return [dict(row) for row in conn.execute(
+            "SELECT kind, pattern, state FROM category_rules "
+            "ORDER BY kind, pattern"
+        ).fetchall()]
+    finally:
+        conn.close()
+
+
+def load_category_rules():
+    set_custom_rules(get_category_rules())
+
+
+def save_category_rule(kind, pattern, state):
+    """Save, or with state None remove, one user-defined category rule."""
+    pattern = pattern.strip().lower() if isinstance(pattern, str) else ""
+    if kind not in {"app", "site"} or not pattern or len(pattern) > 80:
+        raise ValueError("Choose a valid app or site.")
+    if state is not None and state not in STATES:
+        raise ValueError("Choose focused, neutral, or distracted.")
+    conn = get_connection()
+    try:
+        if state is None:
+            conn.execute(
+                "DELETE FROM category_rules WHERE kind = ? AND pattern = ?",
+                (kind, pattern),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO category_rules (kind, pattern, state, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(kind, pattern) DO UPDATE SET "
+                "state = excluded.state, updated_at = excluded.updated_at",
+                (kind, pattern, state, datetime.now().isoformat(timespec="seconds")),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    load_category_rules()
 
 
 def get_privacy_preferences():
@@ -344,6 +468,10 @@ def cleanup_expired_activity(retention_days, now=None):
             "AND julianday(end_time) < julianday(?)",
             (cutoff,),
         )
+        conn.execute(
+            "DELETE FROM mobile_usage WHERE started_at_ms < ?",
+            (int((now - timedelta(days=retention_days)).timestamp() * 1000),),
+        )
         conn.commit()
         return cursor.rowcount
     finally:
@@ -355,6 +483,7 @@ def delete_activity_history():
     conn = get_connection()
     try:
         cursor = conn.execute("DELETE FROM activity_log")
+        conn.execute("DELETE FROM mobile_usage")
         conn.commit()
         return cursor.rowcount
     finally:
@@ -389,6 +518,33 @@ def close_open_activity(now=None):
         )
         conn.commit()
         return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def close_open_activity_for_idle(idle_seconds, now=None):
+    """End the open record when the user stopped, not when idle was noticed."""
+    now = now or datetime.now()
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT id, start_time FROM activity_log WHERE end_time IS NULL "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return False
+        started = datetime.fromisoformat(row["start_time"])
+        ended = max(started, now - timedelta(seconds=max(0, idle_seconds)))
+        conn.execute(
+            "UPDATE activity_log SET end_time = ?, duration_seconds = ? WHERE id = ?",
+            (
+                ended.isoformat(timespec="seconds"),
+                int((ended - started).total_seconds()),
+                row["id"],
+            ),
+        )
+        conn.commit()
+        return True
     finally:
         conn.close()
 
@@ -486,6 +642,18 @@ def log_activity(process, window_title):
             last["start_time"]
         )
 
+        last_observed = last_start + timedelta(
+            seconds=max(0, int(last["duration_seconds"] or 0))
+        )
+        gap = (now - last_observed).total_seconds()
+        if gap > MAX_OBSERVATION_GAP_SECONDS:
+            conn.execute(
+                "UPDATE activity_log SET end_time = ? WHERE id = ?",
+                (last_observed.isoformat(timespec="seconds"), last["id"]),
+            )
+            last = None
+
+    if last:
 
         # ----------------------------------------------------
         # Same activity
@@ -869,7 +1037,34 @@ def get_today_stats(include_current_open=False):
 # SESSION STATISTICS
 # ============================================================
 
+_session_stats_lock = threading.Lock()
+_session_stats_cache = (None, None)
+
+
 def get_session_stats():
+    """Return session statistics, rebuilt only when stored activity changes."""
+    global _session_stats_cache
+    conn = get_connection()
+    try:
+        fingerprint = tuple(conn.execute(
+            "SELECT COUNT(*), MAX(id), COUNT(end_time), MAX(end_time), "
+            "SUM(CASE WHEN end_time IS NOT NULL THEN duration_seconds END), "
+            "MAX(CASE WHEN end_time IS NULL THEN duration_seconds / 15 END) "
+            "FROM activity_log"
+        ).fetchone())
+    finally:
+        conn.close()
+    key = (str(resolve_database_path()), custom_rules_version(), fingerprint)
+    with _session_stats_lock:
+        if _session_stats_cache[0] == key:
+            return copy.deepcopy(_session_stats_cache[1])
+    result = _build_session_stats()
+    with _session_stats_lock:
+        _session_stats_cache = (key, copy.deepcopy(result))
+    return result
+
+
+def _build_session_stats():
 
     activities = get_activity_history()
 

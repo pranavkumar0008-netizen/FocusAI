@@ -14,7 +14,7 @@ interface Look {
   motion: Motion; setMotion: (value: Motion) => void;
 }
 
-export function Settings({ preferences, look, refreshHistory }: { preferences: Preferred; look: Look; refreshHistory: () => void }) {
+export function Settings({ preferences, look, refreshHistory, onGuide }: { preferences: Preferred; look: Look; refreshHistory: () => void; onGuide: () => void }) {
   const [done, setDone] = useState("");
   const { busy, error, run } = useAction();
   const { ask, element } = useConfirm();
@@ -53,6 +53,7 @@ export function Settings({ preferences, look, refreshHistory }: { preferences: P
         title="Start with Windows" hint="Opens FocusAI quietly in the tray when you sign in."
         action={<Switch label="Start with Windows" checked={Boolean(startup.data)} disabled={startup.data === null || busy} onChange={(enabled) => run(async () => startup.replace(await api.setStartup(enabled)))} />}
       />
+      <Card title="Guided tour" hint="A one minute look at what FocusAI does." action={<Button onClick={onGuide}>Show the tour</Button>} />
       <Card title="Appearance">
         <div className="fields">
           <div className="field"><p>Theme</p><Choice label="Theme" value={look.theme} onChange={look.setTheme} options={THEMES} /></div>

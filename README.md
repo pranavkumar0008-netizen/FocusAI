@@ -6,7 +6,7 @@ FocusAI is a private focus tracker for Windows, with an Android app that connect
 
 Run `release\FocusAI-Setup.exe` after building it (see below). FocusAI appears in the Start menu. Closing the window keeps it in the system tray; use the tray icon to pause monitoring or quit.
 
-Monitoring is off until you turn it on.
+The first time it opens, FocusAI explains itself, asks whether to turn on monitoring, and gives a one minute tour. Settings can show the tour again. Monitoring stays off until you turn it on.
 
 ## What it does
 

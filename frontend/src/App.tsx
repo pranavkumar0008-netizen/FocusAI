@@ -6,6 +6,7 @@ import { ClickEffects } from "./components/ClickEffects.tsx";
 import { Celebration, FocusMode } from "./components/FocusMode.tsx";
 import { Landscape } from "./components/Landscape.tsx";
 import { TitleBar } from "./components/TitleBar.tsx";
+import { Tour, Welcome } from "./components/Tour.tsx";
 import { useData, useNow, useStored } from "./hooks/useData.ts";
 import { useLive } from "./hooks/useLive.ts";
 import { useScenery } from "./hooks/useScenery.ts";
@@ -119,6 +120,10 @@ export default function App() {
   // The session being shown full screen, so the next one starts in the window.
   const [fullScreen, setFullScreen] = useState<number | null>(null);
   const closeFocus = useCallback(() => setFullScreen(null), []);
+  // New users are welcomed once. Settings can start it again.
+  const [met, setMet] = useStored("focusai-guide", ["new", "seen"], "new");
+  const [guide, setGuide] = useState<"welcome" | "tour" | null>(met === "seen" ? null : "welcome");
+  const endGuide = () => { setMet("seen"); setGuide(null); };
 
   const { live } = timer;
   const session = live?.session ?? null;
@@ -130,18 +135,26 @@ export default function App() {
   useEffect(() => { void refreshSessions(); }, [refreshSessions, session?.id, finished?.id]);
 
   const focusing = session !== null && fullScreen === session.id;
+  const welcoming = guide === "welcome" && preferences.data !== null && !focusing;
+  const touring = guide === "tour" && !focusing;
   const now = useNow(focusing ? 1000 : 30_000);
   const progress = session ? 1 - secondsLeft(session.ends_at, now) / Math.max(1, session.planned_seconds) : 0;
   const minute = focusing ? sessionMinute(session.kind === "focus", progress) : sceneMinute(look.scene, new Date(now));
-  const shared = { timer, day, insights, preferences, goTo, refreshHistory, openFocus: () => void api.live().then((value) => setFullScreen(value.session?.id ?? null)) };
+  const openFocus = () => void api.live().then((value) => setFullScreen(value.session?.id ?? null));
+  const startTour = () => { goTo("today"); setGuide("tour"); };
+  const startFirstSession = async () => {
+    endGuide();
+    if (await timer.startFocus(preferences.data?.focus_minutes ?? 25)) openFocus();
+  };
+  const shared = { timer, day, insights, preferences, goTo, refreshHistory, openFocus };
 
   const pcStatus: [string, string] = !live ? ["", "Starting"] : live.status === "paused" ? ["", "Paused"] : ["on", live.status === "away" ? "Away" : "Monitoring"];
   const phoneStatus: [string, string] = !phone.data?.devices.length ? ["", "Not connected"] : phone.data.enabled ? ["on", "Sync on"] : ["", "Sync off"];
 
   return (
     <MotionConfig reducedMotion={look.still ? "always" : "never"}>
-      <Landscape minute={Math.round(minute * 2) / 2} lit={session?.kind === "focus"} still={look.still} open={focusing} />
-      <div className={`app ${focusing ? "hushed" : ""}`} inert={focusing}>
+      <Landscape minute={Math.round(minute * 2) / 2} lit={session?.kind === "focus"} still={look.still} open={focusing || welcoming} />
+      <div className={`app ${focusing || welcoming ? "hushed" : ""}`} inert={focusing || welcoming || touring}>
         <Sidebar page={page} goTo={goTo} pc={pcStatus} phone={phoneStatus} />
         <AnimatePresence mode="wait" initial>
           <motion.main key={page} variants={enter} initial="hidden" animate="shown" exit={{ opacity: 0, y: -14, transition: { duration: 0.14 } }}>
@@ -151,11 +164,15 @@ export default function App() {
             {page === "categories" && <Categories refreshHistory={refreshHistory} />}
             {page === "phone" && <Phone phone={phone} day={day} refreshHistory={refreshHistory} />}
             {page === "voice" && <Voice />}
-            {page === "settings" && <Settings preferences={preferences} look={look} refreshHistory={refreshHistory} />}
+            {page === "settings" && <Settings preferences={preferences} look={look} refreshHistory={refreshHistory} onGuide={() => setGuide("welcome")} />}
           </motion.main>
         </AnimatePresence>
       </div>
       <AnimatePresence>{focusing && <FocusMode key="focus" session={session} timer={timer} now={now} onClose={closeFocus} />}</AnimatePresence>
+      <AnimatePresence>
+        {welcoming && <Welcome key="welcome" preferences={preferences} onTour={startTour} onSkip={endGuide} />}
+        {touring && <Tour key="tour" goTo={goTo} canStart={!session} onStart={startFirstSession} onClose={endGuide} />}
+      </AnimatePresence>
       {finished?.completed && !look.still && <Celebration key={finished.id} />}
       <TitleBar />
       <ClickEffects enabled={!look.still} />

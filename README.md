@@ -10,6 +10,10 @@ FocusAI is a local-first productivity assistant for Windows. When monitoring is 
 - Optional, user-enabled voice analysis and Chrome active-tab context.
 - Local retention and deletion controls, plus JSON data export.
 
+## Desktop app
+
+Run `packaging\build_desktop.ps1` to build `release\FocusAI\FocusAI.exe`. Closing the window keeps FocusAI in the system tray; use the tray icon to pause monitoring or quit.
+
 ## Technology
 
 - Python and Flask backend with local SQLite persistence.
@@ -73,7 +77,7 @@ To confirm Flask is running, open **http://127.0.0.1:5000/api/status**. A succes
 
 The default SQLite database is stored at `%LOCALAPPDATA%\FocusAI\focusai.db`; `FOCUSAI_DATABASE_PATH` overrides it. The backend has guarded logic for selecting/copying a legacy database if the default is absent. Do not delete or replace database files as a startup workaround. Back up your database before manually moving it.
 
-In **Settings**, **Export My Data** downloads the documented stored activity and focus/break session records as JSON. The export excludes window titles, voice transcripts/audio, browser context, transient recommendation state, and database details. Missing session measurements remain unavailable. Activity retention defaults to 90 days and supports 30, 90, 180, or 365 days; cleanup applies to closed automatic activity records, while focus-session records are retained. **Delete Activity History** removes automatic activity records and preserves user-controlled session history.
+In **Settings**, **Export My Data** downloads the documented stored activity and focus/break session records as JSON. The export includes synced phone usage and excludes window titles, voice transcripts/audio, browser context, transient recommendation state, and database details. Missing session measurements remain unavailable. Activity retention defaults to 90 days and supports 30, 90, 180, or 365 days; cleanup applies to closed automatic activity records, while focus-session records are retained. **Delete activity history** removes automatic PC and phone activity records and preserves user-controlled session history.
 
 Browser context is optional and requires enabling the Chrome extension; the extension sends active-tab context to the local backend for normalization. Voice analysis is optional and follows the browser's speech-recognition and permission behavior; transcript text is submitted only after the user chooses **Analyze Voice** and is not persisted by FocusAI. FocusAI does not collect raw keystrokes, raw audio, or full browsing history.
 
@@ -142,9 +146,7 @@ Frontend helper tests, lint, and build:
 
 ```powershell
 cd frontend
-node src/focusStatus.test.js
-node src/dataExport.test.js
-node src/dashboardApi.test.js
+npm test
 npm run lint
 npm run build
 ```

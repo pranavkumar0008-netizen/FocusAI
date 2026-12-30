@@ -261,13 +261,14 @@ def session_for_phone():
     session = get_active_user_session()
     if not session:
         return None
+    ends_at = datetime.fromisoformat(session["ends_at"])
     return {
         "id": session["id"],
         "type": session["session_type"],
+        # Lets the phone count down correctly when the two clocks differ.
+        "remaining_ms": max(0, int((ends_at - datetime.now()).total_seconds() * 1000)),
         "started_at_ms": int(
             datetime.fromisoformat(session["started_at"]).timestamp() * 1000
         ),
-        "ends_at_ms": int(
-            datetime.fromisoformat(session["ends_at"]).timestamp() * 1000
-        ),
+        "ends_at_ms": int(ends_at.timestamp() * 1000),
     }

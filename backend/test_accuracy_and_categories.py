@@ -12,6 +12,7 @@ import database
 import database_path
 import focus_engine
 import main
+from trends import build_trends
 
 
 class TemporaryDatabaseTest(unittest.TestCase):
@@ -101,6 +102,20 @@ class FocusTimeAccuracyTests(TemporaryDatabaseTest):
         self.assertEqual(database.get_session_stats()["focus_session_count"], 1)
         self.insert("chrome.exe", "Reddit", now - timedelta(minutes=10), 60)
         self.assertEqual(database.get_session_stats()["distraction_session_count"], 1)
+
+
+class TrendTests(TemporaryDatabaseTest):
+    def test_activity_is_split_across_midnight_and_hours(self):
+        now = datetime(2026, 3, 4, 12, 0)  # Wednesday
+        self.insert("Code.exe", "a", datetime(2026, 3, 3, 23, 30), 3600)
+        trends = build_trends(now)
+        by_date = {day["date"]: day["focused"] for day in trends["days"]}
+        self.assertEqual(len(by_date), 7)
+        self.assertEqual(by_date["2026-03-03"], 1800)
+        self.assertEqual(by_date["2026-03-04"], 1800)
+        self.assertEqual(trends["focus_heatmap_seconds"][1][23], 1800)
+        self.assertEqual(trends["focus_heatmap_seconds"][2][0], 1800)
+        self.assertEqual(main.app.test_client().get("/api/trends").status_code, 200)
 
 
 class ClassificationTests(TemporaryDatabaseTest):

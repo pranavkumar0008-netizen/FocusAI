@@ -56,6 +56,7 @@ from focus_score import calculate_focus_score
 
 from focus_reasoning import generate_focus_reason
 
+from desktop_integration import register_desktop_routes
 from device_routes import (
     register_device_routes,
     start_phone_sync_if_enabled,
@@ -90,6 +91,7 @@ from distraction_dna import (
 )
 from predictive_focus import build_predictive_focus
 from voice_reasoning import VoiceTextValidationError, analyze_voice_context
+from trends import register_trend_routes
 from voice_evidence import VoiceEvidenceStore
 from browser_context import (
     BrowserContextAuthorizationError,
@@ -2021,6 +2023,8 @@ def refresh_derived_history():
 # START SERVER
 # ============================================================
 
+register_trend_routes(app)
+register_desktop_routes(app)
 register_device_routes(
     app,
     on_categories_changed=refresh_derived_history,

@@ -28,6 +28,10 @@ frontend/dist/
 **/dist/
 **/build/
 /portable-output/
+/release/
+mobile/.gradle/
+mobile/.kotlin/
+mobile/local.properties
 *.spec
 *.log
 

@@ -188,6 +188,10 @@ export function getLiveFocusAssessment({
     return unavailableAssessment("loading", "Waiting for activity", "FocusAI is waiting for its first activity snapshot.");
   }
 
+  if (activity?.status === "idle") {
+    return unavailableAssessment("away", "Away", "No keyboard or mouse use for a while, so this time is not being counted.");
+  }
+
   if (activity?.status !== "active") {
     return unavailableAssessment("unavailable", "Activity unavailable", "FocusAI does not have a current activity snapshot.");
   }

@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +39,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -169,6 +172,38 @@ fun ScoreRing(score: Int?, label: String) {
             } else {
                 Text("$score", color = color, fontSize = 60.sp, lineHeight = 64.sp, fontWeight = FontWeight.Bold)
                 Text("out of 100", style = MaterialTheme.typography.labelMedium, color = Color(0xCCFFFFFF))
+            }
+        }
+    }
+}
+
+@Composable
+fun colorOf(state: State) = when (state) {
+    State.FOCUSED -> if (isSystemInDarkTheme()) Sun else Color(0xFFDB9200)
+    State.NEUTRAL -> Color(0xFF8F9AC4)
+    State.DISTRACTED -> if (isSystemInDarkTheme()) Color(0xFFFF6D90) else Color(0xFFD93F6B)
+}
+
+/** When the phone was used, from midnight to midnight. */
+@Composable
+fun DayStrip(stretches: List<Stretch>) {
+    val colors = State.entries.associateWith { colorOf(it) }
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(
+            Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).semantics {
+                contentDescription = "Used ${stretches.size} times today"
+            },
+        ) {
+            drawRect(track)
+            stretches.forEach {
+                val width = ((it.end - it.start) * size.width).coerceAtLeast(2.dp.toPx())
+                drawRect(colors.getValue(it.state), Offset(it.start * size.width, 0f), Size(width, size.height))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("12 am", "6 am", "12 pm", "6 pm", "12 am").forEach {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

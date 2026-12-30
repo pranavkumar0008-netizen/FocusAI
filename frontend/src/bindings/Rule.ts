@@ -2,4 +2,8 @@
 import type { RuleKind } from "./RuleKind";
 import type { State } from "./State";
 
-export type Rule = { kind: RuleKind, pattern: string, state: State, };
+export type Rule = { kind: RuleKind, pattern: string, 
+/**
+ * What a phone app is called; its pattern is a name like `com.slack`.
+ */
+name: string | null, state: State, };

@@ -1,5 +1,6 @@
 //! The live state of FocusAI, updated once a second.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use chrono::{Duration, NaiveDateTime};
@@ -406,7 +407,7 @@ impl Engine {
         self.inner().notices.push(notice);
     }
 
-    /// Distracting phone use that counts, from `since` on.
+    /// Phone use that counts towards the score, from `since` on.
     fn phone_spans(&self, since: NaiveDateTime, now: NaiveDateTime, rules: &Rules) -> Result<Vec<Span>> {
         let records = self.db.phone_use(time::epoch_ms(since), time::epoch_ms(now))?;
         let focus = self.db.focus_intervals(since - Duration::days(1), false)?;
@@ -584,7 +585,23 @@ impl Engine {
         let midnight = time::midnight(now);
         let end = time::epoch_ms(midnight + Duration::days(1));
         let records = self.db.phone_use(time::epoch_ms(midnight), end)?;
-        Ok(history::phone_day(&records, &self.db.focus_intervals(midnight, true)?, &self.rules(), now))
+        let focus = self.db.focus_intervals(midnight, true)?;
+        let pc = self.db.activity_since(Some(midnight))?;
+        Ok(history::phone_day(&records, &focus, &pc, &self.rules(), now))
+    }
+
+    /// The user's own categories for phone apps, so the phone can follow them.
+    pub fn phone_categories(&self) -> Result<HashMap<String, State>> {
+        let rules = self.rules();
+        let seen = self.db.phone_apps()?;
+        let own = seen
+            .iter()
+            .filter_map(|(package, name)| rules.phone_rule(package, name).map(|state| (package.to_lowercase(), state)));
+        let chosen =
+            self.db.rules()?.into_iter().filter(|rule| {
+                rule.kind == RuleKind::App && rule.pattern.contains('.') && !rule.pattern.ends_with(".exe")
+            });
+        Ok(chosen.map(|rule| (rule.pattern, rule.state)).chain(own).collect())
     }
 
     /// What the agent makes of today, or of the last seven days.
@@ -765,6 +782,7 @@ mod tests {
                 label: "Instagram".into(),
                 started_ms: time::epoch_ms(start),
                 seconds,
+                state: None,
             };
             pc.engine.db.save_phone_use("phone", &[(ago.to_string(), record)]).unwrap();
             pc.engine.phone_synced(start, start + Duration::seconds(seconds), pc.now).unwrap();
@@ -807,6 +825,7 @@ mod tests {
             label: "Instagram".into(),
             started_ms: time::epoch_ms(start),
             seconds: 60,
+            state: None,
         };
         pc.engine.db.save_phone_use("phone", &[("1".into(), record)]).unwrap();
         pc.engine.phone_synced(start, pc.now, pc.now).unwrap();

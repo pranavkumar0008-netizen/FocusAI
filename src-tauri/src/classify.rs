@@ -301,13 +301,18 @@ impl Rules {
         }
     }
 
-    /// Phone apps follow the same rules and names as the PC.
-    pub fn classify_phone(&self, package: &str, label: &str) -> State {
+    /// The user's own category for a phone app, if they chose one.
+    pub fn phone_rule(&self, package: &str, label: &str) -> Option<State> {
+        let app = self.apps.get(&package.trim().to_lowercase()).copied();
+        app.or_else(|| self.site_rule(&label.trim().to_lowercase()))
+    }
+
+    /// The user's rules come first, then what the phone itself made of the app.
+    /// Earlier versions of the phone app sent no opinion of their own.
+    pub fn classify_phone(&self, package: &str, label: &str, suggested: Option<State>) -> State {
         let label = label.trim().to_lowercase();
-        if let Some(state) = self.apps.get(&package.trim().to_lowercase()) {
-            return *state;
-        }
-        self.site_rule(&label)
+        self.phone_rule(package, &label)
+            .or(suggested)
             .or_else(|| (label == "x").then_some(State::Distracted))
             .or_else(|| site_state(&label, &label))
             .unwrap_or(State::Neutral)
@@ -349,8 +354,13 @@ mod tests {
         ]);
         assert_eq!(rules.classify("chrome.exe", "Cats - YouTube - Google Chrome"), State::Neutral);
         assert_eq!(rules.classify("CODE.EXE", ""), State::Distracted);
-        assert_eq!(rules.classify_phone("com.google.android.youtube", "YouTube"), State::Neutral);
-        assert_eq!(Rules::default().classify_phone("com.twitter.android", "X"), State::Distracted);
+        assert_eq!(
+            rules.classify_phone("com.google.android.youtube", "YouTube", Some(State::Distracted)),
+            State::Neutral
+        );
+        let built_in = Rules::default();
+        assert_eq!(built_in.classify_phone("com.twitter.android", "X", None), State::Distracted);
+        assert_eq!(built_in.classify_phone("com.google.android.gm", "Gmail", Some(State::Focused)), State::Focused);
     }
 
     #[test]

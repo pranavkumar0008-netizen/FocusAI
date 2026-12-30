@@ -15,8 +15,14 @@ The first time it opens, FocusAI explains itself, asks whether to turn on monito
 - **Coach:** a separate agent that reads apps, conversations and sessions together, sums up today or the last 7 days, compares it with before, and gives up to three pieces of advice with the reason for each.
 - **Insights:** the last week, your best hours, usual stretches, and an outlook based only on your history.
 - **Apps and sites:** choose what counts as focus. Changes apply to past activity too.
-- **Phone:** pair an Android phone by scanning a code. It shows the score and the coach's advice, and starts any of the three kinds of session.
+- **Phone:** pair an Android phone by scanning a code. The PC then shows whether you were on your phone, what for, and how much of it was while you were using the PC.
 - **Suggestions:** a Windows notification when a break, or a return to focus, looks useful.
+
+## On the phone
+
+The Android app keeps its own focus score for the phone, and works without a PC. Mail, calendars, documents and work chat count as focus. Games, videos and social media are distracting. Anything else, such as WhatsApp or a browser, is neutral until you decide, because the app can't see what happens inside another app. Tap an app to change what it counts as.
+
+Once connected, the phone sends app names and times to the PC, and both follow the same categories. **My PC** in the app shows the PC's score and the coach, and starts any of the three kinds of session.
 
 ## The focus score
 
@@ -24,7 +30,7 @@ The score is the share of time spent on focus. Neutral time counts half and dist
 
 In a voice session the microphone is on until the session ends. Whisper turns speech into words, and a small language model judges whether they are about work or chit-chat. Chit-chat counts as distracted, and work talk counts as focus unless a distracting app is in front. Talk that isn't clearly either changes nothing. A result appears up to about half a minute after people speak.
 
-With a phone connected, distracting phone apps also lower the score, but only while a focus session is running. Breaks and evenings are never counted, and conversation-only sessions leave the phone out. Android sends phone use about every 15 minutes when the app is closed, so a finished session's score can still drop a little later.
+With a phone connected, its apps also count towards the PC's score, but only while a focus session is running: mail on the phone is work, and social media is a distraction. Breaks and evenings are never counted, and conversation-only sessions leave the phone out. Android sends phone use about every 15 minutes when the app is closed, so a finished session's score can still drop a little later.
 
 It understands English only, it makes mistakes, and it can't tell who is speaking, so treat the score as a prompt for a conversation rather than proof. Tell everyone near the microphone before using it: recording conversations at work without consent is against the law in many places.
 
@@ -106,6 +112,7 @@ In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unp
 ## Troubleshooting
 
 - **The phone can't connect.** Check that both devices are on the same Wi-Fi and that Windows shows the network as private. Allow FocusAI if Windows Firewall asks.
+- **No phone activity appears.** Usage access is off on the phone. Open FocusAI there and follow its steps. If Android shows the switch in grey, open App info for FocusAI, tap the three dots, choose **Allow restricted settings**, and try again.
 - **The extension can't connect.** FocusAI must be running, and no other program may use port 5000.
 - **No notifications.** Check Do not disturb and FocusAI's entry in Windows notification settings.
 - **No animations.** FocusAI follows Windows' animation setting. Settings can turn them on anyway.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatCountdown, formatDuration, friendlyApp, secondsLeft } from "./format.ts";
-import { distractionsOf, reasonFor, verdictOf } from "./score.ts";
+import { distractionsOf, reasonFor, verdictOf, phoneStory } from "./score.ts";
 import { darknessAt, lightAt, sceneMinute, sessionMinute, skyAt } from "./sky.ts";
 import { placeCard, STOPS } from "./tour.ts";
 
@@ -82,4 +82,14 @@ test("the tour card sits beside its subject and stays in the window", () => {
 test("every tour stop is on a page that exists", () => {
   const pages = ["today", "focus", "coach", "insights", "categories", "phone", "settings"];
   assert.ok(STOPS.every((stop) => pages.includes(stop.page)));
+});
+
+test("the phone's day is told plainly", () => {
+  const app = (name: string, state: "focused" | "distracted", seconds: number) => ({ package: name, name, state, seconds });
+  const phone = {
+    totals: { focused: 1800, neutral: 120, distracted: 2400 }, score: 43, segments: [], visits: [], beside_pc: 840,
+    apps: [app("Instagram", "distracted", 2400), app("Gmail", "focused", 1800)], focus_seconds: 0, focus_opens: 0, focus_sessions: 0,
+  };
+  assert.equal(phoneStory(phone), "You used your phone for 1h 12m today. 30m was work, mostly Gmail, and 40m was distracting, mostly Instagram. You were using this PC during 14m of it.");
+  assert.equal(phoneStory({ ...phone, totals: { focused: 0, neutral: 20, distracted: 0 } }), "You have hardly touched your phone today.");
 });

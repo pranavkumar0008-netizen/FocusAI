@@ -71,6 +71,8 @@ const LATER_COLUMNS: &[(&str, &str, &str)] = &[
     ("user_sessions", "deep_focus_switch_count", "INTEGER"),
     ("user_sessions", "deep_focus_switch_count_complete", "INTEGER"),
     ("user_sessions", "mode", "TEXT NOT NULL DEFAULT 'apps'"),
+    ("mobile_usage", "state", "TEXT"),
+    ("devices", "usage_allowed", "INTEGER"),
 ];
 
 /// One stretch of time in one window.
@@ -193,6 +195,8 @@ pub struct Preferences {
 pub struct Rule {
     pub kind: RuleKind,
     pub pattern: String,
+    /// What a phone app is called; its pattern is a name like `com.slack`.
+    pub name: Option<String>,
     pub state: State,
 }
 
@@ -202,6 +206,8 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub last_seen_at: Option<String>,
+    /// Whether the phone lets FocusAI see app usage. Unknown until it says so.
+    pub usage_allowed: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +216,8 @@ pub struct PhoneUse {
     pub label: String,
     pub started_ms: i64,
     pub seconds: i64,
+    /// What the phone counts this app as, before the user's own rules.
+    pub state: Option<State>,
 }
 
 pub fn data_directory() -> PathBuf {
@@ -460,12 +468,17 @@ impl Db {
 
     pub fn rules(&self) -> Result<Vec<Rule>> {
         self.conn()
-            .prepare("SELECT kind, pattern, state FROM category_rules ORDER BY kind, pattern")?
+            .prepare(
+                "SELECT kind, pattern, state,
+                 (SELECT app_label FROM mobile_usage WHERE kind = 'app' AND lower(package) = pattern LIMIT 1)
+                 FROM category_rules ORDER BY kind, pattern",
+            )?
             .query_map([], |row| {
                 Ok(Rule {
                     kind: if row.get::<_, String>(0)? == "app" { RuleKind::App } else { RuleKind::Site },
                     pattern: row.get(1)?,
                     state: State::parse(&row.get::<_, String>(2)?).unwrap_or(State::Neutral),
+                    name: row.get(3)?,
                 })
             })?
             .collect()
@@ -654,8 +667,23 @@ impl Db {
 
     pub fn devices(&self) -> Result<Vec<Device>> {
         self.conn()
-            .prepare("SELECT id, name, last_seen_at FROM devices ORDER BY paired_at")?
-            .query_map([], |row| Ok(Device { id: row.get(0)?, name: row.get(1)?, last_seen_at: row.get(2)? }))?
+            .prepare("SELECT id, name, last_seen_at, usage_allowed FROM devices ORDER BY paired_at")?
+            .query_map([], |row| {
+                Ok(Device { id: row.get(0)?, name: row.get(1)?, last_seen_at: row.get(2)?, usage_allowed: row.get(3)? })
+            })?
+            .collect()
+    }
+
+    pub fn set_usage_allowed(&self, id: &str, allowed: bool) -> Result<()> {
+        self.conn().execute("UPDATE devices SET usage_allowed = ?2 WHERE id = ?1", params![id, allowed])?;
+        Ok(())
+    }
+
+    /// Every phone app seen, as package and name.
+    pub fn phone_apps(&self) -> Result<Vec<(String, String)>> {
+        self.conn()
+            .prepare("SELECT package, MAX(app_label) FROM mobile_usage GROUP BY package")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect()
     }
 
@@ -670,10 +698,18 @@ impl Db {
         let tx = conn.transaction()?;
         for (id, item) in records {
             tx.execute(
-                "INSERT INTO mobile_usage (device_id, record_id, package, app_label, started_at_ms, duration_seconds)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(device_id, record_id) DO UPDATE SET
-                 duration_seconds = MAX(duration_seconds, excluded.duration_seconds)",
-                params![device, id, item.package, item.label, item.started_ms, item.seconds],
+                "INSERT INTO mobile_usage (device_id, record_id, package, app_label, started_at_ms, duration_seconds, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(device_id, record_id) DO UPDATE SET
+                 duration_seconds = MAX(duration_seconds, excluded.duration_seconds), state = excluded.state",
+                params![
+                    device,
+                    id,
+                    item.package,
+                    item.label,
+                    item.started_ms,
+                    item.seconds,
+                    item.state.map(State::as_str)
+                ],
             )?;
         }
         tx.commit()
@@ -682,11 +718,17 @@ impl Db {
     pub fn phone_use(&self, start_ms: i64, end_ms: i64) -> Result<Vec<PhoneUse>> {
         self.conn()
             .prepare_cached(
-                "SELECT package, app_label, started_at_ms, duration_seconds FROM mobile_usage
+                "SELECT package, app_label, started_at_ms, duration_seconds, state FROM mobile_usage
                  WHERE started_at_ms + duration_seconds * 1000 > ?1 AND started_at_ms < ?2 ORDER BY started_at_ms",
             )?
             .query_map([start_ms, end_ms], |row| {
-                Ok(PhoneUse { package: row.get(0)?, label: row.get(1)?, started_ms: row.get(2)?, seconds: row.get(3)? })
+                Ok(PhoneUse {
+                    package: row.get(0)?,
+                    label: row.get(1)?,
+                    started_ms: row.get(2)?,
+                    seconds: row.get(3)?,
+                    state: row.get::<_, Option<String>>(4)?.and_then(|state| State::parse(&state)),
+                })
             })?
             .collect()
     }

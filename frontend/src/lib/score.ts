@@ -1,5 +1,6 @@
 import type { Day } from "../bindings/Day";
 import type { Mode } from "../bindings/Mode";
+import type { State } from "../bindings/State";
 import { formatDuration, friendlyApp } from "./format.ts";
 
 export type Verdict = "good" | "mixed" | "bad" | "none";
@@ -36,4 +37,21 @@ export function reasonFor(day: Day["pc"] | null) {
   }
   const lost = distracted < 60 ? "Almost no time was lost to distractions." : `${formatDuration(distracted)} was lost to distractions${worst ? `, mostly ${worst.name}` : ""}.`;
   return `${formatDuration(focused)} of focus today. ${lost}`;
+}
+
+/** Whether the phone was used today, and what for, in a few plain sentences. */
+export function phoneStory(phone: Day["phone"]) {
+  const { focused, neutral, distracted } = phone.totals;
+  const total = focused + neutral + distracted;
+  if (total < 60) return "You have hardly touched your phone today.";
+  const mostly = (state: State) => {
+    const app = phone.apps.find((item) => item.state === state);
+    return app ? `, mostly ${app.name}` : "";
+  };
+  const parts = [
+    ...(focused >= 60 ? [`${formatDuration(focused)} was work${mostly("focused")}`] : []),
+    ...(distracted >= 60 ? [`${formatDuration(distracted)} was distracting${mostly("distracted")}`] : []),
+  ];
+  const beside = phone.beside_pc >= 60 ? ` You were using this PC during ${formatDuration(phone.beside_pc)} of it.` : "";
+  return `You used your phone for ${formatDuration(total)} today.${parts.length ? ` ${parts.join(", and ")}.` : ""}${beside}`;
 }

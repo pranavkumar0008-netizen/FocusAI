@@ -1,4 +1,4 @@
-import { ArrowRight, Coffee, Compass, Sparkles } from "lucide-react";
+import { ArrowRight, Coffee, Compass, Smartphone, Sparkles } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 import type { Day } from "../bindings/Day";
@@ -17,7 +17,7 @@ import { type Data, useAction, useData, useNow } from "../hooks/useData.ts";
 import type { Timer } from "../hooks/useLive.ts";
 import type { Preferred } from "../hooks/usePreferences.ts";
 import { formatDuration, friendlyApp, plural, secondsLeft, STATE_OPTIONS } from "../lib/format.ts";
-import { distractionsOf, reasonFor, VERDICTS, verdictOf } from "../lib/score.ts";
+import { distractionsOf, phoneStory, reasonFor, VERDICTS, verdictOf } from "../lib/score.ts";
 
 export interface Shared {
   timer: Timer;
@@ -136,6 +136,7 @@ export function Today({ timer, day, preferences, openFocus, goTo, refreshHistory
   const now = useNow(session ? 1000 : 30_000);
   const pc = day.data?.pc ?? null;
   const today = pc?.score ?? null;
+  const onPhone = day.data?.phone.apps.length ? day.data.phone : null;
   const minutes = preferences.data?.focus_minutes ?? 25;
   const left = session ? secondsLeft(session.ends_at, now) : 0;
   const lost = pc ? distractionsOf(pc).slice(0, 4) : [];
@@ -187,6 +188,13 @@ export function Today({ timer, day, preferences, openFocus, goTo, refreshHistory
           </>
         ) : <Empty title="A blank page">Focus and distractions will appear here as you work.</Empty>}
       </Card>
+      {onPhone && (
+        <Card className="top-tip">
+          <Smartphone size={20} aria-hidden="true" />
+          <p>{phoneStory(onPhone)}</p>
+          <button type="button" className="link arrow" onClick={() => goTo("phone")}>Phone details <ArrowRight size={14} /></button>
+        </Card>
+      )}
     </>
   );
 }

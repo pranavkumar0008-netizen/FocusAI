@@ -5,12 +5,15 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Process
+import java.util.concurrent.ConcurrentHashMap
 
 /** Reads which apps were in front. It never sees what happens inside them. */
 class PhoneUsage(private val context: Context) {
     private val packages: PackageManager = context.packageManager
+    private val known = ConcurrentHashMap<String, AppInfo>()
 
     fun hasPermission(): Boolean {
         val operations = context.getSystemService(AppOpsManager::class.java)
@@ -39,10 +42,15 @@ class PhoneUsage(private val context: Context) {
         return buildSessions(events, toMs, homeScreens() + context.packageName + "com.android.systemui")
     }
 
-    fun label(packageName: String): String = try {
-        packages.getApplicationLabel(packages.getApplicationInfo(packageName, 0)).toString()
-    } catch (_: PackageManager.NameNotFoundException) {
-        packageName
+    /** An app's name, and what it counts as before the user's own choices. */
+    fun about(packageName: String): AppInfo = known.getOrPut(packageName) {
+        try {
+            val app = packages.getApplicationInfo(packageName, 0)
+            val label = packages.getApplicationLabel(app).toString()
+            AppInfo(label, builtInState(packageName, label, app.category))
+        } catch (_: PackageManager.NameNotFoundException) {
+            AppInfo(packageName, builtInState(packageName, "", ApplicationInfo.CATEGORY_UNDEFINED))
+        }
     }
 
     private fun homeScreens(): Set<String> = packages.queryIntentActivities(

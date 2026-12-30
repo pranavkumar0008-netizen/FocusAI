@@ -29,6 +29,7 @@ use ts_rs::TS;
 
 use crate::agent::Period;
 use crate::browser::bearer;
+use crate::classify::{RuleKind, State};
 use crate::db::{Device, FOCUS_MINUTES, Mode, PhoneUse};
 use crate::engine::{Engine, Error, Notice, Result};
 use crate::speech::Speech;
@@ -188,11 +189,13 @@ async fn state(Shared(app): App) -> Answer {
     let day = app.engine.day(now)?;
     let live = app.engine.live();
     let report = app.engine.report(Period::Today, now)?;
+    let categories = app.engine.phone_categories()?;
     let modes: &[Mode] = if app.speech.available() { &[Mode::Apps, Mode::Both, Mode::Voice] } else { &[Mode::Apps] };
     Ok(Json(json!({
         "session": session_json(&app.engine)?,
         "focus_duration_options": FOCUS_MINUTES,
         "modes": modes,
+        "categories": categories,
         "session_score": live.score,
         "microphone": live.microphone,
         "coach": { "summary": report.summary, "tips": report.tips },
@@ -222,11 +225,16 @@ struct UsageRecord {
     label: Option<String>,
     started_at_ms: i64,
     duration_seconds: i64,
+    #[serde(default)]
+    state: Option<State>,
 }
 
 #[derive(Deserialize)]
 struct Upload {
     records: Vec<UsageRecord>,
+    /// Whether Android lets the app see usage at all.
+    #[serde(default)]
+    allowed: Option<bool>,
 }
 
 fn accept(record: UsageRecord, now_ms: i64) -> Option<(String, PhoneUse)> {
@@ -248,6 +256,7 @@ fn accept(record: UsageRecord, now_ms: i64) -> Option<(String, PhoneUse)> {
                 label,
                 started_ms: record.started_at_ms,
                 seconds: record.duration_seconds,
+                state: record.state,
             },
         )
     })
@@ -257,6 +266,9 @@ async fn usage(Shared(app): App, Extension(device): Extension<DeviceId>, Json(bo
     let invalid = |message: &str| Reply::new(StatusCode::BAD_REQUEST, message);
     if body.records.len() > MAX_RECORDS {
         return Err(invalid("Send at most 500 usage records at a time."));
+    }
+    if let Some(allowed) = body.allowed {
+        app.engine.db.set_usage_allowed(&device.0, allowed)?;
     }
     let now = time::epoch_ms(time::now());
     let records: Option<Vec<_>> = body.records.into_iter().map(|record| accept(record, now)).collect();
@@ -268,6 +280,29 @@ async fn usage(Shared(app): App, Extension(device): Extension<DeviceId>, Json(bo
         app.engine.phone_synced(from, to, time::now())?;
     }
     Ok(Json(json!({ "stored": records.len() })).into_response())
+}
+
+#[derive(Deserialize)]
+struct Category {
+    package: String,
+    state: State,
+}
+
+#[derive(Deserialize)]
+struct Categories {
+    categories: Vec<Category>,
+}
+
+/// Keep the categories chosen on the phone, for both devices.
+async fn categories(Shared(app): App, Json(body): Json<Categories>) -> Answer {
+    let valid = |item: &Category| item.package.len() <= 80 && PACKAGE.is_match(&item.package);
+    if body.categories.len() > MAX_RECORDS || !body.categories.iter().all(valid) {
+        return Err(Reply::new(StatusCode::BAD_REQUEST, "A category is not valid."));
+    }
+    for item in &body.categories {
+        app.engine.save_rule(RuleKind::App, &item.package, Some(item.state))?;
+    }
+    Ok(Json(json!({ "stored": body.categories.len() })).into_response())
 }
 
 async fn start_session(Shared(app): App, Extension(device): Extension<DeviceId>, Json(body): Json<Value>) -> Answer {
@@ -317,6 +352,7 @@ fn router(app: Arc<Context>) -> Router {
     Router::new()
         .route("/sync/state", get(state))
         .route("/sync/usage", post(usage))
+        .route("/sync/categories", post(categories))
         .route("/sync/session/start", post(start_session))
         .route("/sync/session/end", post(end_session))
         .route("/sync/unpair", post(unpair))
@@ -500,6 +536,7 @@ mod tests {
             label: None,
             started_at_ms,
             duration_seconds,
+            state: None,
         };
         assert!(accept(record("com.example.app", 1000, 60), 10_000_000).is_some());
         assert!(accept(record("com.example/../app", 1000, 60), 10_000_000).is_none());
@@ -564,6 +601,7 @@ mod tests {
         assert_eq!(identity(&folder.path().join("sync")).unwrap().1, first, "the identity is kept");
         let code = sync.context.codes.create();
         let engine = sync.context.engine.clone();
+        let stored = engine.clone();
 
         tokio::task::spawn_blocking(move || {
             let tls = ureq::tls::TlsConfig::builder().disable_verification(true).build();
@@ -589,6 +627,18 @@ mod tests {
             for _ in 0..2 {
                 assert_eq!(call("/sync/usage", &token, json!({ "records": [record] })), (200, json!({ "stored": 1 })));
             }
+            assert_eq!(stored.db.devices().unwrap()[0].usage_allowed, None);
+            let mail = json!({ "id": "b", "package": "com.google.android.gm", "label": "Gmail",
+                "started_at_ms": started - 90_000, "duration_seconds": 60, "state": "focused" });
+            assert_eq!(call("/sync/usage", &token, json!({ "records": [mail], "allowed": true })).0, 200);
+            assert_eq!(stored.db.devices().unwrap()[0].usage_allowed, Some(true));
+            assert_eq!(stored.db.phone_use(0, i64::MAX).unwrap()[0].state, Some(State::Focused));
+            let chosen = json!({ "categories": [{ "package": "com.Slack", "state": "neutral" }] });
+            assert_eq!(call("/sync/categories", &token, chosen).0, 200);
+            assert_eq!(
+                call("/sync/categories", &token, json!({ "categories": [{ "package": "a b", "state": "neutral" }] })).0,
+                400
+            );
             assert_eq!(call("/sync/session/start", &token, json!({ "duration_minutes": 7 })).0, 400);
             assert_eq!(call("/sync/session/start", &token, json!({ "duration_minutes": 25, "mode": "all" })).0, 400);
             let (status, reply) =
@@ -609,6 +659,7 @@ mod tests {
                 .unwrap();
             assert!(state["session"]["remaining_ms"].as_i64().unwrap() > 1_490_000);
             assert_eq!(state["phone"]["during_focus"]["opens"], 0);
+            assert_eq!(state["categories"], json!({ "com.slack": "neutral" }));
             assert_eq!((&state["modes"], &state["session"]["mode"]), (&json!(["apps"]), &json!("apps")));
             assert_eq!((&state["desktop"]["score"], &state["coach"]["summary"]), (&Value::Null, &json!("")));
 

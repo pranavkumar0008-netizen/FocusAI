@@ -125,41 +125,54 @@ pub fn judged(apps: &[Span], talk: &[Span]) -> Vec<Span> {
     result
 }
 
-/// Apps and conversations with distracting phone use laid over them. The phone
+/// Apps and conversations with phone use laid over them. The phone
 /// alone says too little for a score, so it only counts beside something else.
 pub fn combined(apps: &[Span], talk: &[Span], phone: &[Span]) -> Vec<Span> {
     let spans = judged(apps, talk);
     if spans.is_empty() || phone.is_empty() { spans } else { judged(&spans, phone) }
 }
 
-/// Distracting phone use while a focus session was running.
+/// Work and distractions on a phone while a focus session was running.
 pub fn phone_spans(
     records: &[PhoneUse],
     focus: &[(NaiveDateTime, NaiveDateTime)],
     rules: &Rules,
     now: NaiveDateTime,
 ) -> Vec<Span> {
-    let used = records.iter().filter(|item| rules.classify_phone(&item.package, &item.label) == State::Distracted);
-    let mut spans: Vec<Span> = used
-        .filter_map(|item| {
-            let start = time::from_epoch_ms(item.started_ms)?;
-            Some(Span { start, end: start + Duration::seconds(item.seconds), state: State::Distracted })
-        })
-        .flat_map(|span| {
-            let inside = focus.iter().filter_map(move |(from, to)| span.cut(*from, (*to).min(now), span.state));
-            inside.collect::<Vec<_>>()
-        })
-        .collect();
-    spans.sort_by_key(|span| span.start);
-    // Two phones used at once are still one distraction.
-    let mut merged: Vec<Span> = Vec::new();
-    for span in spans {
-        match merged.last_mut() {
-            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
-            _ => merged.push(span),
+    let all = used(records, rules);
+    // Two phones used at once still count once.
+    let only = |state| {
+        let mut merged: Vec<Span> = Vec::new();
+        for span in all.iter().filter(|span| span.state == state) {
+            for span in focus.iter().filter_map(|(from, to)| span.cut(*from, (*to).min(now), state)) {
+                match merged.last_mut() {
+                    Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+                    _ => merged.push(span),
+                }
+            }
         }
-    }
-    merged
+        merged
+    };
+    judged(&only(State::Focused), &only(State::Distracted))
+}
+
+/// When a phone was used, in order, and what each stretch counts as.
+fn used(records: &[PhoneUse], rules: &Rules) -> Vec<Span> {
+    let span = |item: &PhoneUse| {
+        let start = time::from_epoch_ms(item.started_ms)?;
+        let state = rules.classify_phone(&item.package, &item.label, item.state);
+        Some(Span { start, end: start + Duration::seconds(item.seconds), state })
+    };
+    let mut spans: Vec<Span> = records.iter().filter_map(span).collect();
+    spans.sort_by_key(|span| span.start);
+    spans
+}
+
+/// How long two lists of spans, each in order, ran at the same time.
+fn overlap(one: &[Span], other: &[Span]) -> i64 {
+    let shared =
+        |a: &Span| other.iter().filter_map(|b| a.cut(b.start, b.end, a.state)).map(|span| span.seconds()).sum::<i64>();
+    one.iter().map(shared).sum()
 }
 
 /// Everything recorded over some time that counts towards a score.
@@ -167,7 +180,7 @@ pub fn phone_spans(
 pub struct Recorded {
     pub activity: Vec<Activity>,
     pub talk: Vec<Span>,
-    /// Only distracting use during focus sessions, from `phone_spans`.
+    /// Only work and distractions during focus sessions, from `phone_spans`.
     pub phone: Vec<Span>,
 }
 
@@ -226,12 +239,41 @@ pub struct PcDay {
     pub longest_focus: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct PhoneApp {
+    pub package: String,
+    pub name: String,
+    pub state: State,
+    #[ts(type = "number")]
+    pub seconds: i64,
+}
+
+/// One stretch in one phone app.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct Visit {
+    pub name: String,
+    pub state: State,
+    pub start: NaiveDateTime,
+    #[ts(type = "number")]
+    pub seconds: i64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, TS)]
 #[ts(export)]
 pub struct PhoneDay {
     pub totals: Split,
+    /// The phone's own focus score. It is separate from the PC's.
+    #[ts(type = "number | null")]
+    pub score: Option<i64>,
     pub segments: Vec<Segment>,
-    pub apps: Vec<AppTime>,
+    pub apps: Vec<PhoneApp>,
+    /// The latest stretches, newest first.
+    pub visits: Vec<Visit>,
+    /// Phone use while the PC was in use as well.
+    #[ts(type = "number")]
+    pub beside_pc: i64,
     /// Phone use while a focus session was running.
     #[ts(type = "number")]
     pub focus_seconds: i64,
@@ -360,41 +402,55 @@ pub fn pc_time(recorded: &Recorded, rules: &Rules, from: NaiveDateTime, to: Naiv
     day
 }
 
+/// One phone's day. `pc` is what the PC recorded, to tell when both were in use.
 pub fn phone_day(
     records: &[PhoneUse],
     focus: &[(NaiveDateTime, NaiveDateTime)],
+    pc: &[Activity],
     rules: &Rules,
     now: NaiveDateTime,
 ) -> PhoneDay {
-    let midnight = time::epoch_ms(time::midnight(now));
-    let tomorrow = time::epoch_ms(time::midnight(now + Duration::days(1)));
-    let focus: Vec<(i64, i64)> =
-        focus.iter().map(|(start, end)| (time::epoch_ms(*start), time::epoch_ms((*end).min(now)))).collect();
+    let midnight = time::midnight(now);
+    let tomorrow = midnight + Duration::days(1);
+    let running = |(start, end): &(NaiveDateTime, NaiveDateTime)| Span {
+        start: *start,
+        end: (*end).min(now),
+        state: State::Focused,
+    };
+    let focus: Vec<Span> = focus.iter().map(running).collect();
     let mut day = PhoneDay { focus_sessions: focus.len() as i64, ..Default::default() };
-    let mut segments = Vec::new();
-    let mut apps = HashMap::new();
+    let minute = |at: NaiveDateTime| tenth((at - midnight).num_milliseconds() as f64 / 60_000.0);
+    let (mut spans, mut segments) = (Vec::new(), Vec::new());
+    let mut apps: HashMap<&str, PhoneApp> = HashMap::new();
     for item in records {
-        let begin = item.started_ms.max(midnight);
-        let end = (item.started_ms + item.seconds * 1000).min(tomorrow);
-        let used = (end - begin) / 1000;
-        if used <= 0 {
-            continue;
+        let span =
+            used(std::slice::from_ref(item), rules).pop().and_then(|span| span.cut(midnight, tomorrow, span.state));
+        let Some(span) = span.filter(|span| span.seconds() > 0) else { continue };
+        let (state, seconds) = (span.state, span.seconds());
+        segments.push(Segment { state, start: minute(span.start), end: minute(span.end) });
+        day.totals.add(state, seconds);
+        let app = PhoneApp { package: item.package.clone(), name: item.label.clone(), state, seconds: 0 };
+        apps.entry(&item.package).or_insert(app).seconds += seconds;
+        let during = overlap(std::slice::from_ref(&span), &focus);
+        day.focus_opens += i64::from(during > 0);
+        day.focus_seconds += during;
+        match day.visits.last_mut() {
+            // Glancing at the home screen doesn't make it a new visit.
+            Some(last) if last.name == item.label && time::seconds(last.start, span.start) <= last.seconds + 30 => {
+                last.seconds = time::seconds(last.start, span.end).max(last.seconds);
+            }
+            _ => day.visits.push(Visit { name: item.label.clone(), state, start: span.start, seconds }),
         }
-        let state = rules.classify_phone(&item.package, &item.label);
-        let minute = |at: i64| tenth((at - midnight) as f64 / 60_000.0);
-        segments.push(Segment { state, start: minute(begin), end: minute(end) });
-        day.totals.add(state, used);
-        apps.entry((item.package.clone(), state))
-            .or_insert_with(|| AppTime { name: item.label.clone(), state, seconds: 0 })
-            .seconds += used;
-        let overlap = focus.iter().map(|(from, to)| (end.min(*to) - begin.max(*from)).max(0)).sum::<i64>() / 1000;
-        if overlap > 0 {
-            day.focus_opens += 1;
-            day.focus_seconds += overlap;
-        }
+        spans.push(span);
     }
+    day.beside_pc = overlap(&spans, &app_spans(pc, rules));
+    day.score = day.totals.score();
     day.segments = merge(segments);
-    day.apps = ranked(apps, 8);
+    day.visits.reverse();
+    day.visits.truncate(20);
+    day.apps = apps.into_values().collect();
+    day.apps.sort_by(|a, b| b.seconds.cmp(&a.seconds).then_with(|| a.name.cmp(&b.name)));
+    day.apps.truncate(12);
     day
 }
 
@@ -837,6 +893,7 @@ mod tests {
             label: package.into(),
             started_ms: time::epoch_ms(at(&format!("2026-05-04T{start}"))),
             seconds,
+            state: None,
         };
         let uses = [
             used("Instagram", "08:58:00", 240),
@@ -856,6 +913,41 @@ mod tests {
         let day = pc_day(&recorded, &Rules::default(), now);
         assert_eq!(day.totals, Split { focused: 1020, neutral: 0, distracted: 180 });
         assert_eq!((day.score, day.phone), (Some(85), 180));
+
+        // Mail on the phone is work, even with the PC left alone.
+        let mail = PhoneUse { state: Some(State::Focused), ..used("Gmail", "09:20:00", 120) };
+        recorded.phone = phone_spans(&[mail], &focus, &Rules::default(), now);
+        let day = pc_day(&recorded, &Rules::default(), now);
+        assert_eq!(day.totals, Split { focused: 1320, neutral: 0, distracted: 0 });
+        assert_eq!((day.score, day.phone), (Some(100), 0));
+    }
+
+    #[test]
+    fn a_phone_day_says_what_it_was_used_for_and_when() {
+        let used = |package: &str, start: &str, seconds, state| PhoneUse {
+            package: format!("com.{package}"),
+            label: package.into(),
+            started_ms: time::epoch_ms(at(&format!("2026-05-04T{start}"))),
+            seconds,
+            state: Some(state),
+        };
+        let uses = [
+            used("Gmail", "09:00:00", 300, State::Focused),
+            used("Gmail", "09:05:10", 50, State::Focused),
+            used("Instagram", "09:10:00", 200, State::Distracted),
+            used("Chrome", "10:00:00", 100, State::Neutral),
+        ];
+        let pc = [record("code.exe", "", "2026-05-04T09:11:00", 600)];
+        let day = phone_day(&uses, &[], &pc, &Rules::default(), at("2026-05-04T12:00:00"));
+        assert_eq!(day.totals, Split { focused: 350, neutral: 100, distracted: 200 });
+        assert_eq!((day.score, day.beside_pc), (Some(62), 140));
+        let visits: Vec<_> = day.visits.iter().map(|visit| (visit.name.as_str(), visit.seconds)).collect();
+        assert_eq!(visits, [("Chrome", 100), ("Instagram", 200), ("Gmail", 360)]);
+        assert_eq!((day.apps[0].package.as_str(), day.apps[0].seconds), ("com.Gmail", 350));
+
+        let rules = Rules::new([(RuleKind::App, "com.instagram".into(), State::Neutral)]);
+        let day = phone_day(&uses, &[], &pc, &rules, at("2026-05-04T12:00:00"));
+        assert_eq!(day.totals.distracted, 0, "the user's own choice wins");
     }
 
     #[test]
@@ -890,10 +982,15 @@ mod tests {
     fn phone_use_during_focus_is_found() {
         let now = at("2026-05-04T12:00:00");
         let started_ms = time::epoch_ms(at("2026-05-04T09:20:00"));
-        let records =
-            [PhoneUse { package: "com.instagram.android".into(), label: "Instagram".into(), started_ms, seconds: 600 }];
+        let records = [PhoneUse {
+            package: "com.instagram.android".into(),
+            label: "Instagram".into(),
+            started_ms,
+            seconds: 600,
+            state: None,
+        }];
         let focus = [(at("2026-05-04T09:00:00"), at("2026-05-04T09:25:00"))];
-        let day = phone_day(&records, &focus, &Rules::default(), now);
+        let day = phone_day(&records, &focus, &[], &Rules::default(), now);
         assert_eq!((day.totals.distracted, day.focus_seconds, day.focus_opens), (600, 300, 1));
     }
 }

@@ -30,27 +30,46 @@ suspend fun syncWithPc(context: Context): JSONObject = withContext(Dispatchers.I
         val pc = store.load() ?: throw IOException("Connect to your PC first.")
         val client = PcClient(pc)
         val usage = PhoneUsage(context)
+        val categories = CategoryStore(context)
+        val waiting = categories.waiting()
+        if (waiting.isNotEmpty()) {
+            val chosen = JSONArray()
+            // The PC accepts names of up to 80 characters.
+            waiting.filterKeys { it.length <= 80 }.forEach { (name, state) ->
+                chosen.put(JSONObject().put("package", name).put("state", state.key))
+            }
+            client.post("/sync/categories", JSONObject().put("categories", chosen))
+            categories.sent(waiting)
+        }
         if (usage.hasPermission()) {
             val now = System.currentTimeMillis()
             val sessions = usage.sessions(store.cursor, now)
-            sessions.chunked(UPLOAD_SIZE).forEach { part ->
+            // An empty upload still tells the PC that usage access is on.
+            sessions.chunked(UPLOAD_SIZE).ifEmpty { listOf(emptyList()) }.forEach { part ->
                 val records = JSONArray()
                 part.forEach {
+                    val app = usage.about(it.packageName)
                     records.put(
                         JSONObject()
                             .put("id", it.id)
                             .put("package", it.packageName)
-                            .put("label", usage.label(it.packageName))
+                            .put("label", app.label)
+                            .put("state", app.state.key)
                             .put("started_at_ms", it.startMs)
                             .put("duration_seconds", it.seconds),
                     )
                 }
-                client.post("/sync/usage", JSONObject().put("records", records))
+                client.post("/sync/usage", JSONObject().put("records", records).put("allowed", true))
             }
             // Move forward only after every upload was accepted.
             store.cursor = nextCursor(sessions, now)
+        } else {
+            client.post("/sync/usage", JSONObject().put("records", JSONArray()).put("allowed", false))
         }
-        client.get("/sync/state").also { store.lastSync = System.currentTimeMillis() }
+        client.get("/sync/state").also { state ->
+            state.optJSONObject("categories")?.let { categories.follow(readCategories(it)) }
+            store.lastSync = System.currentTimeMillis()
+        }
     }
 }
 

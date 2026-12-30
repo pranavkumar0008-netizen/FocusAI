@@ -50,7 +50,7 @@ export function Categories({ refreshHistory }: { refreshHistory: () => void }) {
             <AnimatePresence initial={false}>
               {rules.data.map((rule) => (
                 <motion.li key={`${rule.kind}-${rule.pattern}`} layout initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 40 }}>
-                  <div><strong>{rule.pattern}</strong><span className="muted small">{rule.kind === "app" ? "App" : "Website"}</span></div>
+                  <div><strong>{rule.name ?? rule.pattern}</strong><span className="muted small">{rule.name ? "Phone app" : rule.kind === "app" ? "App" : "Website"}</span></div>
                   <div className="row">
                     <StateTag state={rule.state} />
                     <button type="button" className="icon" aria-label={`Remove ${rule.pattern}`} onClick={() => save(rule, null)}><X size={16} /></button>

@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from "motion/react";
 import { type CSSProperties, Fragment, type ReactNode, useState } from "react";
 import type { AppTime } from "../bindings/AppTime";
+import type { Segment } from "../bindings/Segment";
 import type { Split } from "../bindings/Split";
 import type { WeekDay } from "../bindings/WeekDay";
-import { formatDuration, STATE_LABELS, STATES } from "../lib/format.ts";
+import { formatClock, formatDuration, STATE_LABELS, STATES } from "../lib/format.ts";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const GROW = { type: "spring", stiffness: 90, damping: 16 } as const;
@@ -131,5 +132,43 @@ export function AppBars({ apps, name = (app) => app.name }: { apps: AppTime[]; n
         </motion.li>
       ))}
     </ul>
+  );
+}
+
+const clockAt = (minute: number) => formatClock(new Date(2000, 0, 1, 0, Math.round(minute)));
+
+/** Devices under each other over the day, so use at the same time lines up. */
+export function Lanes({ lanes }: { lanes: { name: string; items: Segment[] }[] }) {
+  const [active, setActive] = useState<(Segment & { device: string }) | null>(null);
+  const all = lanes.flatMap((lane) => lane.items);
+  const first = Math.floor(Math.min(...all.map((item) => item.start), 1380) / 60);
+  const last = Math.min(24, Math.max(first + 1, Math.ceil(Math.max(...all.map((item) => item.end), 0) / 60)));
+  const step = Math.ceil((last - first) / 8);
+  const place = (minute: number) => ((minute - first * 60) / ((last - first) * 60)) * 100;
+  const hours = Array.from({ length: Math.floor((last - first) / step) + 1 }, (_, index) => first + index * step);
+  return (
+    <figure className="chart lanes" onMouseLeave={() => setActive(null)}>
+      <Legend />
+      {lanes.map((lane) => (
+        <div key={lane.name} className="lane">
+          <span className="small">{lane.name}</span>
+          <div role="img" aria-label={`${lane.name}: used ${lane.items.length} times`}>
+            {lane.items.map((item) => (
+              <i
+                key={`${item.start}-${item.state}`} className={item.state} style={{ left: `${place(item.start)}%`, width: `${place(item.end) - place(item.start)}%` }}
+                onMouseEnter={() => setActive({ ...item, device: lane.name })}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+      <div className="lane lane-hours" aria-hidden="true">
+        <span />
+        <div>{hours.map((hour) => <b key={hour} className="muted" style={{ left: `${place(hour * 60)}%`, translate: hour === last ? "-100%" : undefined }}>{hourLabel(hour % 24)}</b>)}</div>
+      </div>
+      <Readout idle="Point at a stretch to see when it was.">
+        {active && `${active.device}: ${STATE_LABELS[active.state].toLowerCase()}, ${clockAt(active.start)} to ${clockAt(active.end)}`}
+      </Readout>
+    </figure>
   );
 }

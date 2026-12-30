@@ -1,6 +1,7 @@
 package com.focusai.mobile
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -49,14 +50,34 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun LocalDate.midnight() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
 @Composable
 private fun FocusScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { PcStore(context) }
     val usage = remember { PhoneUsage(context) }
+    val categories = remember { CategoryStore(context) }
+    var sessions by remember { mutableStateOf<List<UsageSession>>(emptyList()) }
+    var earlier by remember { mutableStateOf<Pair<LocalDate, List<UsageSession>>?>(null) }
     var paired by remember { mutableStateOf(store.load()) }
     var shown by remember { mutableStateOf(Shown(allowed = usage.hasPermission(), pcName = paired?.name)) }
+
+    /** Work the days out again, for new usage or changed categories. */
+    fun judge() {
+        val chosen = categories.chosen()
+        val info = { name: String ->
+            usage.about(name).let { it.copy(state = chosen[name.lowercase()] ?: it.state) }
+        }
+        val (today, before) = earlier ?: return
+        val week = (6L downTo 1L).map { today.minusDays(it) }.map { date ->
+            val (from, to) = date.midnight() to date.plusDays(1).midnight()
+            WeekDay(date, phoneDay(before.filter { it.startMs in from until to }, from, info))
+        }
+        val day = phoneDay(sessions, today.midnight(), info)
+        shown = shown.copy(phone = day, week = week + WeekDay(today, day))
+    }
 
     fun forget(message: String?) {
         store.clear()
@@ -67,17 +88,22 @@ private fun FocusScreen() {
 
     suspend fun refresh() {
         val allowed = usage.hasPermission()
-        val apps = if (!allowed) emptyList() else withContext(Dispatchers.IO) {
-            val midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            usage.sessions(midnight, System.currentTimeMillis())
-                .groupBy { it.packageName }
-                .map { (name, sessions) -> AppTime(usage.label(name), sessions.sumOf { it.seconds }) }
-                .sortedByDescending { it.seconds }
+        if (allowed) {
+            withContext(Dispatchers.IO) {
+                val today = LocalDate.now()
+                sessions = usage.sessions(today.midnight(), System.currentTimeMillis())
+                // Earlier days don't change, so read them once.
+                if (earlier?.first != today) {
+                    earlier = today to usage.sessions(today.minusDays(6).midnight(), today.midnight())
+                }
+            }
         }
-        shown = shown.copy(allowed = allowed, apps = apps)
+        shown = shown.copy(allowed = allowed)
+        judge()
         if (paired == null) return
         try {
             val latest = readState(syncWithPc(context))
+            judge()
             shown = shown.copy(message = null, pc = latest, running = latest.session?.let { RunningSession(it) })
         } catch (error: PcException) {
             if (error.status == 401) {
@@ -110,6 +136,16 @@ private fun FocusScreen() {
         object : Actions {
             override fun allowUsage() = context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
 
+            override fun appInfo() = context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+            )
+
+            override fun choose(packageName: String, state: State) {
+                categories.choose(packageName, state)
+                judge()
+                if (paired != null) run { refresh() }
+            }
+
             override fun connect() {
                 val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
                 GmsBarcodeScanning.getClient(context, options).startScan()
@@ -130,6 +166,7 @@ private fun FocusScreen() {
                                 reply.getString("token"),
                             )
                             store.save(pc)
+                            categories.sendAll()
                             paired = pc
                             shown = shown.copy(pcName = pc.name)
                             SyncWorker.schedule(context)

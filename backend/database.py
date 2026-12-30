@@ -19,6 +19,9 @@ DEFAULT_ACTIVITY_RETENTION_DAYS = 90
 ACTIVITY_RETENTION_OPTIONS = (30, 90, 180, 365)
 DEFAULT_FOCUS_DURATION_MINUTES = 25
 FOCUS_DURATION_OPTIONS = (25, 45, 60)
+SQLITE_TIMEOUT_SECONDS = 5.0
+SQLITE_BUSY_TIMEOUT_MS = 5000
+SCHEMA_VERSION = 1
 
 EXPORT_ACTIVITY_FIELDS = (
     "id", "process", "start_time", "end_time", "duration_seconds",
@@ -41,9 +44,10 @@ def get_privacy_export_records():
         return {"activity_records": [], "user_sessions": []}
 
     uri = database_path.as_uri() + "?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
+    conn = sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT_SECONDS)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA query_only = ON")
         tables = {
             row["name"]
@@ -84,9 +88,11 @@ def get_connection():
 
     database_path = resolve_database_path()
     Path(database_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(database_path))
+    conn = sqlite3.connect(str(database_path), timeout=SQLITE_TIMEOUT_SECONDS)
 
     conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
+    conn.execute("PRAGMA foreign_keys = ON")
 
     return conn
 
@@ -99,6 +105,12 @@ def init_database():
 
     conn = get_connection()
     try:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            # Fall back to the default journal mode on filesystems that disallow WAL.
+            pass
+
         conn.execute("""
         CREATE TABLE IF NOT EXISTS activity_log (
 
@@ -234,6 +246,23 @@ def init_database():
         WHERE actual_duration_seconds IS NULL
           AND status != 'active'
         """)
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_activity_log_start_time "
+            "ON activity_log (start_time)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_activity_log_end_time "
+            "ON activity_log (end_time)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_user_sessions_status_started "
+            "ON user_sessions (status, started_at)"
+        )
+
+        current_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if current_version < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
         conn.commit()
     finally:

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { postJson } from "../lib/api";
+import { postJson, requestJson } from "../lib/api";
 import {
   DEFAULT_VOICE_LANG,
   getSpeechRecognitionInfo,
@@ -15,10 +15,16 @@ function detach(recognition) {
   recognition.onend = null;
 }
 
+const DICTATION = "/api/voice/dictation";
+
 /** Speech recognition that runs only between an explicit start and stop. */
 export function useVoice() {
-  const [supported] = useState(() => Boolean(getSpeechRecognitionInfo()));
-  const [status, setStatus] = useState(supported ? "idle" : "unsupported");
+  const [onDevice, setOnDevice] = useState(null);
+  const [level, setLevel] = useState(0);
+  const [seconds, setSeconds] = useState(0);
+  const [browserSupported] = useState(() => Boolean(getSpeechRecognitionInfo()));
+  const supported = Boolean(onDevice) || browserSupported;
+  const [status, setStatus] = useState("idle");
   const [mode, setMode] = useState(null);
   const [lines, setLines] = useState([]);
   const [interim, setInterim] = useState("");
@@ -29,6 +35,14 @@ export function useVoice() {
   const attempt = useRef(0);
   const stopRequested = useRef(false);
   const analysisRequest = useRef(0);
+
+  useEffect(() => {
+    let live = true;
+    requestJson(DICTATION)
+      .then((reply) => { if (live) setOnDevice(reply.available); })
+      .catch(() => { if (live) setOnDevice(false); });
+    return () => { live = false; };
+  }, []);
 
   useEffect(() => () => {
     attempt.current += 1;
@@ -120,7 +134,63 @@ export function useVoice() {
     }
   };
 
-  const start = async () => {
+  const finishDictation = async () => {
+    setStatus("transcribing");
+    setLevel(0);
+    try {
+      const reply = await postJson(`${DICTATION}/stop`);
+      resetAnalysis();
+      setLines((current) => [...current, reply.text]);
+      setStatus("idle");
+    } catch (failure) {
+      setError(failure.message);
+      setStatus("error");
+    }
+  };
+
+  // Checking in also tells the PC this page is still here; it stops listening otherwise.
+  const dictating = onDevice && status === "listening";
+  useEffect(() => {
+    if (!dictating) return undefined;
+    let live = true;
+    const timer = setInterval(async () => {
+      try {
+        const reply = await requestJson(DICTATION);
+        if (!live) return;
+        setLevel(reply.level);
+        setSeconds(reply.seconds);
+        if (reply.full) {
+          live = false;
+          finishDictation();
+        } else if (!reply.listening) {
+          setStatus("idle");
+        }
+      } catch (failure) {
+        if (!live) return;
+        setError(failure.message);
+        setStatus("error");
+      }
+    }, 200);
+    return () => { live = false; clearInterval(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- finishDictation only uses stable setters.
+  }, [dictating]);
+
+  const startDictation = async () => {
+    if (["starting", "listening", "transcribing"].includes(status)) return;
+    setError("");
+    setSeconds(0);
+    setMode("on-device");
+    setStatus("starting");
+    try {
+      await postJson(`${DICTATION}/start`);
+      setStatus("listening");
+    } catch (failure) {
+      setError(failure.message);
+      setStatus("error");
+    }
+  };
+
+  const startBrowser = async () => {
     const info = getSpeechRecognitionInfo();
     if (!info) {
       setStatus("unsupported");
@@ -136,7 +206,7 @@ export function useVoice() {
     if (attempt.current === current && !stopRequested.current && config) launch(info, config);
   };
 
-  const stop = () => {
+  const stopBrowser = () => {
     attempt.current += 1;
     stopRequested.current = true;
     setInterim("");
@@ -172,8 +242,11 @@ export function useVoice() {
   };
 
   return {
-    supported, status, mode, lines, interim, error, analysis, analyzing,
+    supported, checking: onDevice === null, onDevice, level, seconds, status, mode, lines, interim, error, analysis, analyzing,
     listening: status === "listening" || status === "starting",
-    start, stop, clear, analyze,
+    transcribing: status === "transcribing",
+    start: onDevice ? startDictation : startBrowser,
+    stop: onDevice ? finishDictation : stopBrowser,
+    clear, analyze,
   };
 }

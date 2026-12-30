@@ -153,6 +153,9 @@ input::placeholder { color: var(--muted); }
 .pairing ol { padding-left: 20px; display: grid; gap: 10px; }
 .transcript { min-height: 150px; padding: 18px 20px; border-radius: 18px; background: var(--sunken); display: grid; gap: 8px; align-content: start; font-size: 17px; }
 
+.voice-level { display: inline-flex; align-items: center; gap: 10px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+.voice-level i { width: 14px; height: 14px; border-radius: 50%; background: var(--sun); box-shadow: 0 0 0 calc(var(--level) * 12px) color-mix(in srgb, var(--sun) 35%, transparent); transition: box-shadow 0.15s; }
+
 /* Charts */
 i.focused { background: var(--focused); }
 i.neutral { background: var(--neutral); }

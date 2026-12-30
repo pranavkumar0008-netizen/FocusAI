@@ -14,6 +14,8 @@ FocusAI is a local-first productivity assistant for Windows. When monitoring is 
 
 Run `packaging\build_desktop.ps1` to build `release\FocusAI\FocusAI.exe`. Closing the window keeps FocusAI in the system tray; use the tray icon to pause monitoring or quit.
 
+Voice check-ins in the desktop app use a bundled Whisper model (base.en, MIT licence, via whisper.cpp). Audio stays in memory on the PC and is dropped once it becomes text. The first build downloads the 57 MB model. Without the desktop packages, the Voice page falls back to the browser's speech service.
+
 ## Android app
 
 The app in `mobile` shows phone usage, controls the shared focus timer, and syncs with the PC over the local network. Build it with JDK 17 or newer and the Android SDK:

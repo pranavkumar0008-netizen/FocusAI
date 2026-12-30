@@ -92,6 +92,7 @@ from distraction_dna import (
 from predictive_focus import build_predictive_focus
 from voice_reasoning import VoiceTextValidationError, analyze_voice_context
 from trends import register_trend_routes
+from local_speech import register_speech_routes
 from voice_evidence import VoiceEvidenceStore
 from browser_context import (
     BrowserContextAuthorizationError,
@@ -2025,6 +2026,7 @@ def refresh_derived_history():
 
 register_trend_routes(app)
 register_desktop_routes(app)
+register_speech_routes(app)
 register_device_routes(
     app,
     on_categories_changed=refresh_derived_history,

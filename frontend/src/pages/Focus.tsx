@@ -1,11 +1,13 @@
 import { AnimatePresence, motion } from "motion/react";
 import type { SessionLog } from "../bindings/SessionLog";
 import { Hero } from "../components/Hero.tsx";
-import { Counting } from "../components/Numbers.tsx";
+import { DayDial } from "../components/DayDial.tsx";
+import { Countdown, Counting } from "../components/Numbers.tsx";
 import { Card, Empty, Message, Stat } from "../components/ui.tsx";
-import type { Data } from "../hooks/useData.ts";
-import { formatDateTime, formatDuration, plural } from "../lib/format.ts";
+import { type Data, useNow } from "../hooks/useData.ts";
+import { formatClock, formatDateTime, formatDuration, plural, secondsLeft } from "../lib/format.ts";
 import { rise } from "../lib/motion.ts";
+import { MODES, VERDICTS, verdictOf } from "../lib/score.ts";
 import type { Shared } from "./Today.tsx";
 
 export function Focus({ timer, day, preferences, openFocus, sessions }: Shared & { sessions: Data<SessionLog> }) {
@@ -14,28 +16,41 @@ export function Focus({ timer, day, preferences, openFocus, sessions }: Shared &
   const recent = sessions.data?.recent ?? [];
   const finished = totals ? totals.completed + totals.ended_early : 0;
   const longest = Math.max(1, ...recent.map((item) => item.actual_seconds));
-  const focusing = live?.session?.kind === "focus";
+  const session = live?.session ?? null;
+  const focusing = session?.kind === "focus";
+  const now = useNow(session ? 1000 : 30_000);
+  const left = session ? secondsLeft(session.ends_at, now) : 0;
   return (
     <>
       <Hero
         timer={timer} minutes={preferences.data?.focus_minutes ?? 25} onMinutes={(value) => preferences.update({ focus_minutes: value })}
-        day={day.data} onOpen={openFocus}
+        onOpen={openFocus}
         title={live?.session ? "You're in it" : "Make some time"}
-        line={live?.session ? "Open full screen for a quiet view." : "Choose a length. The sun rises as you go."}
-        centre={(
-          <>
-            <span>Completed</span>
-            <strong><Counting value={totals?.completed ?? 0} format={(value) => String(Math.round(value))} /></strong>
-            <span>{totals?.completed === 1 ? "session" : "sessions"}</span>
-          </>
-        )}
-      />
+        line={live?.session ? "Open full screen for a quiet view." : "Choose a length, and what the session is judged by."}
+      >
+        <DayDial pc={day.data?.pc.segments} phone={day.data?.phone.segments} progress={session ? 1 - left / session.planned_seconds : null}>
+          {session ? (
+            <>
+              <span>{focusing ? "Focusing" : "On a break"}</span>
+              <strong><Countdown seconds={left} /></strong>
+              <span>until {formatClock(session.ends_at)}</span>
+            </>
+          ) : (
+            <>
+              <span>Completed</span>
+              <strong><Counting value={totals?.completed ?? 0} format={(value) => String(Math.round(value))} /></strong>
+              <span>{totals?.completed === 1 ? "session" : "sessions"}</span>
+            </>
+          )}
+        </DayDial>
+      </Hero>
       <Message error>{sessions.error}</Message>
       <AnimatePresence>
-        {focusing && live.distractions !== null && (
+        {focusing && live && live.distractions !== null && (
           <motion.div key="now" initial="hidden" animate="shown" exit={{ opacity: 0 }}>
             <Card title="This session">
               <div className="stats">
+                <Stat label="Focus score" value={live.score ?? "--"} note={VERDICTS[verdictOf(live.score)]} />
                 <Stat label="Distractions" value={live.distractions} />
                 <Stat label="App switches" value={live.switches} />
               </div>
@@ -58,13 +73,14 @@ export function Focus({ timer, day, preferences, openFocus, sessions }: Shared &
                 </span>
                 <div>
                   <strong>{formatDuration(item.actual_seconds)}</strong>
-                  <span className="muted small">{formatDateTime(item.started_at)} · {item.completed ? "Completed" : "Ended early"}</span>
+                  <span className="muted small">{formatDateTime(item.started_at)} · {item.completed ? "Completed" : "Ended early"} · {MODES.find(({ value }) => value === item.mode)?.label}</span>
                 </div>
                 <span className="muted small">
                   {item.distractions === null
-                    ? "Not monitored"
-                    : `${plural(item.distractions, "distraction")}${(item.coverage ?? 1) < 0.8 ? " in the part observed" : ""}`}
+                    ? item.mode === "voice" ? "No conversation heard" : "Not monitored"
+                    : `${plural(item.distractions, "distraction")}${item.mode !== "voice" && (item.coverage ?? 1) < 0.8 ? " in the part observed" : ""}`}
                 </span>
+                <span className={`score-pill ${verdictOf(item.score)}`} title={VERDICTS[verdictOf(item.score)]}><b>{item.score ?? "--"}</b></span>
               </motion.li>
             ))}
           </motion.ul>

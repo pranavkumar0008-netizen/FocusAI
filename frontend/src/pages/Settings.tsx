@@ -31,7 +31,7 @@ export function Settings({ preferences, look, refreshHistory, onGuide }: { prefe
     ask({ title: `Keep only ${days} days?`, text: "Older PC and phone activity will be deleted now. This cannot be undone.", action: "Delete older activity", run: save });
   };
   const deleteHistory = () => ask({
-    title: "Delete all activity?", text: "This removes all recorded PC and phone activity from this PC. Focus sessions are kept. This cannot be undone.", action: "Delete everything",
+    title: "Delete all activity?", text: "This removes all recorded PC and phone activity, and what conversations counted as. Focus sessions are kept. This cannot be undone.", action: "Delete everything",
     run: () => act(async () => {
       const count = await api.deleteActivity();
       refreshHistory();

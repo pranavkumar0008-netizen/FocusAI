@@ -6,10 +6,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use chrono::{Duration, NaiveDateTime};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::classify::{RuleKind, State};
+use crate::history::{Span, Split};
 use crate::time;
 
 pub type Result<T> = rusqlite::Result<T>;
@@ -42,10 +43,14 @@ CREATE TABLE IF NOT EXISTS mobile_usage (
     device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, record_id TEXT NOT NULL,
     package TEXT NOT NULL, app_label TEXT NOT NULL, started_at_ms INTEGER NOT NULL,
     duration_seconds INTEGER NOT NULL, PRIMARY KEY (device_id, record_id));
+CREATE TABLE IF NOT EXISTS conversations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_activity_log_start_time ON activity_log (start_time);
 CREATE INDEX IF NOT EXISTS idx_activity_log_end_time ON activity_log (end_time);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_status_started ON user_sessions (status, started_at);
+CREATE INDEX IF NOT EXISTS idx_conversations_start ON conversations (start_time);
 CREATE INDEX IF NOT EXISTS idx_mobile_usage_started ON mobile_usage (started_at_ms);
 ";
 
@@ -65,6 +70,7 @@ const LATER_COLUMNS: &[(&str, &str, &str)] = &[
     ("user_sessions", "deep_focus_interruptions", "INTEGER"),
     ("user_sessions", "deep_focus_switch_count", "INTEGER"),
     ("user_sessions", "deep_focus_switch_count_complete", "INTEGER"),
+    ("user_sessions", "mode", "TEXT NOT NULL DEFAULT 'apps'"),
 ];
 
 /// One stretch of time in one window.
@@ -84,6 +90,35 @@ pub enum SessionKind {
     Break,
 }
 
+/// What a focus session is judged by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Mode {
+    #[default]
+    Apps,
+    Both,
+    Voice,
+}
+
+impl Mode {
+    pub fn listens(self) -> bool {
+        self != Mode::Apps
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Mode::Apps => "apps",
+            Mode::Both => "both",
+            Mode::Voice => "voice",
+        }
+    }
+
+    fn parse(value: &str) -> Mode {
+        [Mode::Both, Mode::Voice].into_iter().find(|mode| mode.as_str() == value).unwrap_or_default()
+    }
+}
+
 /// A focus or break timer the user started.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[ts(export)]
@@ -91,6 +126,7 @@ pub struct Session {
     #[ts(type = "number")]
     pub id: i64,
     pub kind: SessionKind,
+    pub mode: Mode,
     pub started_at: NaiveDateTime,
     pub ends_at: NaiveDateTime,
     #[ts(type = "number")]
@@ -104,6 +140,9 @@ pub struct Session {
     pub distractions: Option<i64>,
     #[ts(type = "number | null")]
     pub switches: Option<i64>,
+    /// The focus score, from 0 to 100.
+    #[ts(type = "number | null")]
+    pub score: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, TS)]
@@ -130,6 +169,13 @@ pub struct Measured {
     pub switches: i64,
     pub coverage: f64,
     pub complete: bool,
+}
+
+impl Measured {
+    pub fn split(&self) -> Split {
+        let neutral = (self.observed - self.focused - self.distracted).max(0);
+        Split { focused: self.focused, neutral, distracted: self.distracted }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
@@ -177,8 +223,13 @@ pub struct Db(Mutex<Connection>);
 fn session_from(row: &Row) -> Result<Session> {
     let when = |name| -> Result<NaiveDateTime> { Ok(time::parse(&row.get::<_, String>(name)?).unwrap_or_default()) };
     let measured = row.get::<_, Option<i64>>("deep_focus_metrics_available")? == Some(1);
+    let seconds = |name| -> Result<i64> { Ok(row.get::<_, Option<i64>>(name)?.unwrap_or(0)) };
+    let (focused, distracted) = (seconds("deep_focus_focused_seconds")?, seconds("deep_focus_distracted_seconds")?);
+    let neutral = (seconds("deep_focus_observed_seconds")? - focused - distracted).max(0);
     Ok(Session {
         id: row.get("id")?,
+        mode: Mode::parse(&row.get::<_, String>("mode")?),
+        score: if measured { Split { focused, neutral, distracted }.score() } else { None },
         kind: if row.get::<_, String>("session_type")? == "focus" { SessionKind::Focus } else { SessionKind::Break },
         started_at: when("started_at")?,
         ends_at: when("ends_at")?,
@@ -333,6 +384,7 @@ impl Db {
         let cutoff = now - Duration::days(days);
         let conn = self.conn();
         conn.execute("DELETE FROM mobile_usage WHERE started_at_ms < ?1", [time::epoch_ms(cutoff)])?;
+        conn.execute("DELETE FROM conversations WHERE end_time < ?1", [time::text(cutoff)])?;
         conn.execute("DELETE FROM activity_log WHERE end_time IS NOT NULL AND end_time < ?1", [time::text(cutoff)])
     }
 
@@ -340,9 +392,37 @@ impl Db {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM mobile_usage", [])?;
+        tx.execute("DELETE FROM conversations", [])?;
         let count = tx.execute("DELETE FROM activity_log", [])?;
         tx.commit()?;
         Ok(count)
+    }
+
+    // Conversations. Only what they counted as is stored, never the words.
+
+    pub fn save_talk(&self, session: i64, talk: &Span) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO conversations (session_id, start_time, end_time, state) VALUES (?1, ?2, ?3, ?4)",
+            params![session, time::text(talk.start), time::text(talk.end), talk.state.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// Conversations that were still going at or after `since`, oldest first.
+    pub fn talk_since(&self, since: NaiveDateTime) -> Result<Vec<Span>> {
+        let rows: Vec<(String, String, String)> = self
+            .conn()
+            .prepare_cached(
+                "SELECT start_time, end_time, state FROM conversations WHERE end_time >= ?1 ORDER BY start_time, id",
+            )?
+            .query_map([time::text(since)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_>>()?;
+        Ok(rows
+            .iter()
+            .filter_map(|(start, end, state)| {
+                Some(Span { start: time::parse(start)?, end: time::parse(end)?, state: State::parse(state)? })
+            })
+            .collect())
     }
 
     // Settings and categories
@@ -430,16 +510,22 @@ impl Db {
         self.conn().query_row("SELECT * FROM user_sessions WHERE id = ?1", [id], session_from).optional()
     }
 
-    pub fn start_session(&self, kind: SessionKind, seconds: i64, now: NaiveDateTime) -> Result<Option<Session>> {
+    pub fn start_session(
+        &self,
+        kind: SessionKind,
+        mode: Mode,
+        seconds: i64,
+        now: NaiveDateTime,
+    ) -> Result<Option<Session>> {
         if self.active_session(now)?.is_some() {
             return Ok(None);
         }
         let name = if kind == SessionKind::Focus { "focus" } else { "break" };
         let conn = self.conn();
         conn.execute(
-            "INSERT INTO user_sessions (session_type, duration_seconds, planned_duration_seconds, started_at, ends_at, status)
-             VALUES (?1, ?2, ?2, ?3, ?4, 'active')",
-            params![name, seconds, time::text(now), time::text(now + Duration::seconds(seconds))],
+            "INSERT INTO user_sessions (session_type, duration_seconds, planned_duration_seconds, started_at, ends_at, status, mode)
+             VALUES (?1, ?2, ?2, ?3, ?4, 'active', ?5)",
+            params![name, seconds, time::text(now), time::text(now + Duration::seconds(seconds)), mode.as_str()],
         )?;
         let id = conn.last_insert_rowid();
         conn.query_row("SELECT * FROM user_sessions WHERE id = ?1", [id], session_from).map(Some)
@@ -455,7 +541,14 @@ impl Db {
         self.session(session.id)
     }
 
-    /// Save what was measured during a finished session, once.
+    /// Forget a session that could not begin.
+    pub fn discard_session(&self, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM user_sessions WHERE id = ?1 AND status = 'active'", [id])?;
+        Ok(())
+    }
+
+    /// Save what was measured during a finished session. The last words are
+    /// judged a moment after the end, so this can happen twice.
     pub fn save_measured(&self, id: i64, value: &Measured) -> Result<()> {
         let available = value.observed > 0 && value.coverage > 0.0;
         let keep = |number: i64| available.then_some(number);
@@ -465,7 +558,7 @@ impl Db {
              deep_focus_focused_seconds = ?6, deep_focus_distracted_seconds = ?7,
              deep_focus_distraction_count = ?8, deep_focus_interruptions = ?9,
              deep_focus_switch_count = ?10, deep_focus_switch_count_complete = ?5
-             WHERE id = ?1 AND status != 'active' AND deep_focus_metrics_available IS NULL",
+             WHERE id = ?1 AND status != 'active'",
             params![
                 id,
                 available,
@@ -489,6 +582,17 @@ impl Db {
                  ORDER BY id DESC LIMIT 10",
             )?
             .query_map([], session_from)?
+            .collect()
+    }
+
+    /// Focus sessions that started at or after `since` and have ended.
+    pub fn sessions_since(&self, since: NaiveDateTime) -> Result<Vec<Session>> {
+        self.conn()
+            .prepare(
+                "SELECT * FROM user_sessions WHERE session_type = 'focus' AND status != 'active'
+                 AND started_at >= ?1 ORDER BY id",
+            )?
+            .query_map([time::text(since)], session_from)?
             .collect()
     }
 
@@ -611,6 +715,7 @@ impl Db {
             "activity_records": rows(
                 "SELECT id, process, start_time, end_time, duration_seconds FROM activity_log ORDER BY id")?,
             "user_sessions": rows("SELECT * FROM user_sessions ORDER BY id")?,
+            "conversations": rows("SELECT * FROM conversations ORDER BY id")?,
             "mobile_usage": rows(
                 "SELECT record_id, device_id, package, app_label, started_at_ms, duration_seconds
                  FROM mobile_usage ORDER BY started_at_ms, record_id")?,
@@ -680,11 +785,11 @@ mod tests {
     #[test]
     fn sessions_complete_end_early_and_never_overlap() {
         let db = Db::memory();
-        let first = db.start_session(SessionKind::Focus, 1500, at("09:00:00")).unwrap().unwrap();
-        assert!(db.start_session(SessionKind::Break, 300, at("09:01:00")).unwrap().is_none());
+        let first = db.start_session(SessionKind::Focus, Mode::Apps, 1500, at("09:00:00")).unwrap().unwrap();
+        assert!(db.start_session(SessionKind::Break, Mode::Apps, 300, at("09:01:00")).unwrap().is_none());
         assert!(db.active_session(at("09:25:00")).unwrap().is_none());
         assert!(db.session(first.id).unwrap().unwrap().completed);
-        db.start_session(SessionKind::Focus, 1500, at("10:00:00")).unwrap();
+        db.start_session(SessionKind::Focus, Mode::Apps, 1500, at("10:00:00")).unwrap();
         let ended = db.end_session(at("10:10:00")).unwrap().unwrap();
         assert_eq!((ended.completed, ended.actual_seconds), (false, 600));
         let totals = db.session_totals().unwrap();
@@ -692,14 +797,16 @@ mod tests {
     }
 
     #[test]
-    fn measurements_are_saved_once() {
+    fn the_latest_measurement_is_kept() {
         let db = Db::memory();
-        let id = db.start_session(SessionKind::Focus, 60, at("09:00:00")).unwrap().unwrap().id;
+        let id = db.start_session(SessionKind::Focus, Mode::Apps, 60, at("09:00:00")).unwrap().unwrap().id;
         db.finish_expired_sessions(at("09:02:00")).unwrap();
-        let value = Measured { observed: 60, distractions: 2, coverage: 1.0, ..Default::default() };
+        let value = Measured { observed: 60, focused: 60, coverage: 1.0, ..Default::default() };
         db.save_measured(id, &value).unwrap();
-        db.save_measured(id, &Measured { distractions: 9, ..value }).unwrap();
-        assert_eq!(db.session(id).unwrap().unwrap().distractions, Some(2));
+        assert_eq!(db.session(id).unwrap().unwrap().score, Some(100));
+        db.save_measured(id, &Measured { focused: 30, distracted: 30, distractions: 2, ..value }).unwrap();
+        let session = db.session(id).unwrap().unwrap();
+        assert_eq!((session.distractions, session.score), (Some(2), Some(50)));
     }
 
     #[test]
@@ -715,6 +822,7 @@ mod tests {
         .unwrap();
         let session = Db::prepare(conn).unwrap().session(1).unwrap().unwrap();
         assert_eq!((session.planned_seconds, session.actual_seconds), (1500, 600));
+        assert_eq!((session.mode, session.score), (Mode::Apps, None));
     }
 
     #[test]

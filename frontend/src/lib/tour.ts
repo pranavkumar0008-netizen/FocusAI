@@ -10,8 +10,8 @@ export interface Stop {
 
 export const STOPS: Stop[] = [
   {
-    page: "today", target: ".dial", title: "Your day, like a clock", legend: true, round: true,
-    text: "Noon is at the top and midnight at the bottom. The white dot is now. The outer ring is this PC, and the thin inner ring is your phone if you connect one.",
+    page: "today", target: ".score-ring", title: "On track, or distracted", round: true,
+    text: "The focus score runs from 0 to 100. 70 or more is on track, 40 to 69 is drifting, and less is distracted. During a session it shows that session.",
   },
   {
     page: "today", target: ".now-badge", title: "What counts right now",
@@ -19,7 +19,15 @@ export const STOPS: Stop[] = [
   },
   {
     page: "today", target: ".hero-copy > .controls", title: "Start a focus session",
-    text: "Pick a length and press Start focus. The screen goes quiet and the sun rises as you work. Take 5 gives you a five minute break.",
+    text: "Pick a length and what to judge it by: your apps, your conversation, or both. In a voice session, work talk counts as focus and chit-chat as distracted. No words are saved.",
+  },
+  {
+    page: "focus", target: ".dial", title: "Your day, like a clock", legend: true, round: true,
+    text: "Noon is at the top and midnight at the bottom. The white dot is now. The outer ring is this PC, and the thin inner ring is your phone if you connect one.",
+  },
+  {
+    page: "coach", target: "main .card", title: "Ask why, and what to do",
+    text: "The coach looks at your apps, conversations and sessions together, sums up how it is going, and suggests what to change first. It is ready after 15 minutes of activity.",
   },
   {
     page: "categories", target: ".rule-form", title: "Teach it your apps",
@@ -28,10 +36,6 @@ export const STOPS: Stop[] = [
   {
     page: "insights", target: "main .card", title: "Watch your patterns",
     text: "This page starts empty and fills as you use the PC. After a few days it shows your best hours and where your time goes.",
-  },
-  {
-    page: "voice", target: ".mic", title: "Say it out loud", round: true,
-    text: "Press the microphone and say what you are working on. It becomes text on this PC, and the audio is never saved.",
   },
   {
     page: "today", target: ".titlebar .close", title: "Closing is not quitting",

@@ -1,4 +1,4 @@
-import { BarChart3, House, LayoutGrid, type LucideIcon, Mic, Settings as Gear, Smartphone, Timer as TimerIcon } from "lucide-react";
+import { BarChart3, Compass, House, LayoutGrid, type LucideIcon, Settings as Gear, Smartphone, Timer as TimerIcon } from "lucide-react";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
@@ -16,21 +16,21 @@ import { secondsLeft } from "./lib/format.ts";
 import { type Motion, MOTIONS, type Theme, THEMES } from "./lib/look.ts";
 import { SCENES, sceneMinute, sessionMinute } from "./lib/sky.ts";
 import { Categories } from "./pages/Categories.tsx";
+import { Coach } from "./pages/Coach.tsx";
 import { Focus } from "./pages/Focus.tsx";
 import { Insights } from "./pages/Insights.tsx";
 import { Phone } from "./pages/Phone.tsx";
 import { Settings } from "./pages/Settings.tsx";
 import { Today } from "./pages/Today.tsx";
-import { Voice } from "./pages/Voice.tsx";
 import "./App.css";
 
 const PAGES: { id: string; label: string; icon: LucideIcon }[] = [
   { id: "today", label: "Today", icon: House },
   { id: "focus", label: "Focus", icon: TimerIcon },
+  { id: "coach", label: "Coach", icon: Compass },
   { id: "insights", label: "Insights", icon: BarChart3 },
   { id: "categories", label: "Apps & sites", icon: LayoutGrid },
   { id: "phone", label: "Phone", icon: Smartphone },
-  { id: "voice", label: "Voice", icon: Mic },
   { id: "settings", label: "Settings", icon: Gear },
 ];
 
@@ -132,7 +132,8 @@ export default function App() {
   const { refresh: refreshInsights } = insights;
   const { refresh: refreshSessions } = sessions;
   const refreshHistory = useCallback(() => { void refreshDay(); void refreshInsights(); }, [refreshDay, refreshInsights]);
-  useEffect(() => { void refreshSessions(); }, [refreshSessions, session?.id, finished?.id]);
+  // The last words of a voice session can still change its score.
+  useEffect(() => { void refreshSessions(); }, [refreshSessions, session?.id, finished?.id, finished?.score]);
 
   const focusing = session !== null && fullScreen === session.id;
   const welcoming = guide === "welcome" && preferences.data !== null && !focusing;
@@ -146,7 +147,7 @@ export default function App() {
     endGuide();
     if (await timer.startFocus(preferences.data?.focus_minutes ?? 25)) openFocus();
   };
-  const shared = { timer, day, insights, preferences, goTo, refreshHistory, openFocus };
+  const shared = { timer, day, preferences, goTo, refreshHistory, openFocus };
 
   const pcStatus: [string, string] = !live ? ["", "Starting"] : live.status === "paused" ? ["", "Paused"] : ["on", live.status === "away" ? "Away" : "Monitoring"];
   const phoneStatus: [string, string] = !phone.data?.devices.length ? ["", "Not connected"] : phone.data.enabled ? ["on", "Sync on"] : ["", "Sync off"];
@@ -160,10 +161,10 @@ export default function App() {
           <motion.main key={page} variants={enter} initial="hidden" animate="shown" exit={{ opacity: 0, y: -14, transition: { duration: 0.14 } }}>
             {page === "today" && <Today {...shared} />}
             {page === "focus" && <Focus {...shared} sessions={sessions} />}
+            {page === "coach" && <Coach />}
             {page === "insights" && <Insights insights={insights} />}
             {page === "categories" && <Categories refreshHistory={refreshHistory} />}
             {page === "phone" && <Phone phone={phone} day={day} refreshHistory={refreshHistory} />}
-            {page === "voice" && <Voice />}
             {page === "settings" && <Settings preferences={preferences} look={look} refreshHistory={refreshHistory} onGuide={() => setGuide("welcome")} />}
           </motion.main>
         </AnimatePresence>

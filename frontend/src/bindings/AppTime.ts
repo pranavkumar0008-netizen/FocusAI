@@ -3,6 +3,6 @@ import type { State } from "./State";
 
 export type AppTime = { 
 /**
- * A program such as `code.exe`, or the app's name on a phone.
+ * A program such as `code.exe`, a distracting site, or an app on a phone.
  */
 name: string, state: State, seconds: number, };

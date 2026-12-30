@@ -1,0 +1,162 @@
+# work
+Can you review my pull request before we merge it this afternoon?
+The build is failing because the test database is not reachable from the server.
+I pushed the fix for the login bug, can you check it on your side?
+Let's move the API call into its own function so we can test it.
+The page loads slowly because we fetch every order at once, we should add paging.
+I think the error comes from a null value in the response, let me add a log line.
+We need to finish the migration before the release on Thursday.
+Which branch are you working on? I will rebase mine on top of it.
+The customer says the app crashes when she uploads a large file.
+Did the deployment go through or is it still stuck in staging?
+I am writing the unit tests now and then I will update the documentation.
+The designer changed the button colour, so update the style sheet.
+Let me share my screen and show you where the calculation goes wrong.
+So the function takes a list of users and returns the ones that are active.
+We should cache that query, it runs on every request.
+What is the status of the ticket you picked up yesterday?
+The client wants the report by five, can you send me the latest numbers?
+I called the supplier and they will deliver the parts on Monday.
+We need to raise an invoice for the second phase of the project.
+The totals in the spreadsheet do not match the bank statement.
+Can you check the figures in column D before I send this to finance?
+Sales are down four percent this quarter, mostly in the northern region.
+I have a call with the customer at three to go through the contract.
+They asked for a ten percent discount if they sign for two years.
+Please update the lead in the CRM after you speak to them.
+We should follow up with everyone who came to the product demo.
+What is our target for this month and how far are we from it?
+The purchase order is approved, so we can go ahead and book the shipment.
+Let's go through the agenda for the meeting with the board.
+I will prepare the slides and you can take care of the budget section.
+The deadline moved to next Friday, so we need to change the plan.
+Who is responsible for the onboarding of the new employee?
+We have two candidates to interview tomorrow for the support role.
+Can you explain how the approval process works for expenses?
+The machine on line two stopped again, maintenance is looking at it.
+Stock for this item is low, we should order another two hundred units.
+Please check the quality of this batch before it leaves the warehouse.
+The delivery address on this order is wrong, call them and correct it.
+I am answering the support emails first, then I will look at the refunds.
+This customer has been waiting since yesterday, can you take the case?
+The headline is too long for the advert, try something with five words.
+Our campaign got more clicks but fewer people signed up on the landing page.
+I need the logo in a higher resolution for the brochure.
+Let's test two versions of the email and see which one gets more replies.
+The contract needs a clause about data protection, ask legal to look at it.
+We have to file the tax return by the end of the month.
+Can you book the meeting room for the workshop with the client?
+I finished the first draft of the proposal, please give me your comments.
+What are the requirements for this feature, did they write them down?
+Let us split the work, you do the front end and I do the database.
+How long do you think this task will take, two days or three?
+I am blocked because I do not have access to the server.
+Can you give me permission to the shared folder with the project files?
+The formula should add the tax after the discount, not before.
+We agreed to send weekly progress updates to the manager.
+The training data has a lot of missing values, so the model is not accurate.
+I will study chapter four and then do the practice questions for the exam.
+The assignment asks us to compare two sorting algorithms and explain the difference.
+Let me finish this section of the report and then I will join you.
+The network in the office is down, I have raised it with the IT team.
+We need to restart the server after the update tonight.
+Put the meeting notes in the document and tag everyone with their action items.
+The feedback from the client was good but they want the dashboard to be simpler.
+Can we go over the priorities for this week before you start on that?
+I will call the bank about the payment that did not arrive.
+Check that the drawing has the right measurements before we send it to production.
+The patient record needs to be updated before the doctor sees it.
+We should write a checklist so nobody forgets a step in the process.
+Is the invoice number on the form the same as in the system?
+I am comparing the quotes from three vendors to pick the best one.
+What did the manager say about the budget for the new laptops?
+Okay so first we collect the data, then we clean it, then we build the chart.
+Try running it again with the new settings and tell me what you see.
+The feature works on Chrome but it is broken on Safari.
+Let's do a quick stand up, what did you finish yesterday and what is next?
+I need your signature on this document so that we can start the work.
+We lost that account because our reply was too late, how do we avoid it next time?
+Send me the file when you are done and I will check it.
+You are right, that approach is simpler, let's do it that way.
+The customer support line is very busy today, can somebody help with the calls?
+# chat
+Did you watch the match last night? That last goal was unbelievable.
+I cannot believe we lost, the captain should never have bowled first.
+What are you doing this weekend? We are thinking of going to the beach.
+We went to that new restaurant and the food was amazing.
+Have you seen the new season? The ending was crazy, do not tell me what happens.
+My cousin is getting married next month and I still have nothing to wear.
+Let's order pizza, I am really hungry.
+Where do you want to go for lunch today? I am tired of the usual place.
+The coffee here is terrible, I miss the one near my old flat.
+I slept really badly, my neighbours were partying until three.
+Look at this funny video, the dog falls off the sofa.
+Did you see what she posted on Instagram? Everyone is talking about it.
+I have been scrolling reels all morning, I cannot stop.
+My phone battery is so bad now, I want to buy the new iPhone.
+There is a big sale on, I bought two pairs of shoes yesterday.
+He is dating someone new, she seems really nice.
+They broke up again, can you believe it?
+How was your holiday? You look so relaxed, did you get some sun?
+We are planning a trip to the mountains, do you want to come with us?
+My son started school this week and he cried the whole morning.
+The baby kept us up all night again.
+My mother is visiting so we are cooking a big dinner tonight.
+What did you get for your birthday? Did you have a party?
+I got to level forty in that game last night, we should play together.
+Come online tonight, we need one more person for the squad.
+The traffic was horrible this morning, it took me two hours.
+It is so hot today, I just want to go swimming.
+They say it will rain all weekend, so the picnic is off.
+I am trying to lose weight, so no more sweets for me.
+I went to the gym yesterday and now I cannot move my arms.
+That movie was so boring, I fell asleep in the middle.
+Which song is that? I love it, send me the link to the playlist.
+Did you hear the gossip about those two? They were seen together at the party.
+Ha ha ha, that is so funny, tell me again what he said.
+My cat knocked over the plant and there was soil everywhere.
+We should go out for drinks on Friday, it has been so long.
+I am so bored, tell me something interesting.
+Who do you think will win the election? I am so tired of politics.
+That actor is so good looking, I would watch anything with him.
+I dreamed about flying last night, it was so strange.
+Do you like my new haircut? My wife says it is too short.
+We are looking for a new sofa for the living room.
+My brother bought a new car, it is really fast.
+Have you tried the biryani from that place around the corner? It is so good.
+I had an argument with my girlfriend and she is not talking to me.
+Remember when we were at school and he fell in the pool? That was hilarious.
+What is your star sign? Mine says I will have a lucky week.
+I am going to a concert on Saturday, the tickets were so expensive.
+Let's take a selfie, everybody come here.
+My landlord raised the rent again, I need to find a new flat.
+The kids want to go to the zoo on Sunday.
+I watched four episodes in a row and went to bed at two.
+Are you coming to the wedding? The whole family will be there.
+Do you believe in ghosts? My grandmother told me a scary story.
+She said yes! I proposed to her at the lake.
+What are you having for dinner? I might just get a burger.
+I love your shoes, where did you buy them?
+You will not believe what happened to me on the bus today.
+My team is top of the table and I am so happy.
+That comedian is brilliant, I laughed until I cried.
+He told everyone that she is pregnant, it was supposed to be a secret.
+I want to learn the guitar, but I never have the patience.
+Let's go outside for a smoke and get some air.
+I bought some snacks, do you want some chips?
+Did you watch the cricket? He hit six sixes, it was mad.
+We are going to my parents' house for the festival, there will be so much food.
+I cannot wait for the holidays, I will just sleep and watch TV.
+My dog is sick, so I took him to the vet yesterday.
+Have you seen this meme? It is exactly like you.
+Who is your favourite player? Mine has to be Messi.
+I need a nap, I ate too much at lunch.
+They are so annoying, always showing off their new house.
+What perfume is that? It smells lovely.
+Guess who I met at the mall yesterday, my old school friend.
+Shall we play cards or watch something tonight?
+My knee still hurts from football on Sunday.
+I spent the whole weekend cleaning the house, so boring.
+The new series on Netflix is really good, you should start it.
+Do you want to share a taxi home later? I hate the bus.
+We were just laughing about that party, you were so drunk.

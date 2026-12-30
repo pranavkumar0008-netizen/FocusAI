@@ -7,12 +7,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use ts_rs::TS;
 
+use crate::agent::{Period, Report};
 use crate::classify::{self, RuleKind};
-use crate::db::{self, Preferences, Rule, Session, SessionKind, SessionTotals};
+use crate::db::{self, Mode, Preferences, Rule, Session, SessionKind, SessionTotals};
 use crate::engine::{Day, Engine, Error, Insights, Live, Recent, Result};
 use crate::phone::{self, Pairing, PhoneStatus, PhoneSync};
 use crate::speech::{Listening, Speech};
-use crate::voice::{self, VoiceSummary};
 use crate::{startup, time};
 
 type App<'a> = State<'a, Arc<Engine>>;
@@ -41,6 +41,11 @@ pub fn day(engine: App) -> Result<Day> {
 }
 
 #[tauri::command(async)]
+pub fn report(engine: App, period: Period) -> Result<Report> {
+    engine.report(period, time::now())
+}
+
+#[tauri::command(async)]
 pub fn insights(engine: App) -> Result<Insights> {
     engine.insights(time::now())
 }
@@ -55,24 +60,28 @@ pub fn sessions(engine: App) -> Result<SessionLog> {
     Ok(SessionLog { totals: engine.db.session_totals()?, recent: engine.db.recent_sessions()? })
 }
 
-fn begin(engine: &Engine, focus: bool, minutes: i64) -> Result<Live> {
+#[tauri::command(async)]
+pub fn start_session(engine: App, speech: State<Speech>, focus: bool, mode: Mode, minutes: i64) -> Result<Live> {
     let kind = if focus { SessionKind::Focus } else { SessionKind::Break };
     let allowed = if focus { db::FOCUS_MINUTES.contains(&minutes) } else { minutes == 5 };
     if !allowed {
         return Err(Error::text("Choose one of the available durations."));
     }
-    engine.start(kind, minutes, time::now())?;
+    let mode = if focus { mode } else { Mode::Apps };
+    let session = engine.start(kind, mode, minutes, time::now())?;
+    if mode.listens()
+        && let Err(cause) = speech.listen(session.id)
+    {
+        engine.discard(session.id)?;
+        return Err(cause);
+    }
     Ok(engine.live())
 }
 
 #[tauri::command(async)]
-pub fn start_session(engine: App, focus: bool, minutes: i64) -> Result<Live> {
-    begin(&engine, focus, minutes)
-}
-
-#[tauri::command(async)]
-pub fn end_session(engine: App) -> Result<Live> {
+pub fn end_session(engine: App, speech: State<Speech>) -> Result<Live> {
     engine.end(time::now())?;
+    speech.follow(None);
     Ok(engine.live())
 }
 
@@ -175,29 +184,6 @@ pub fn voice_available(speech: State<Speech>) -> bool {
 }
 
 #[tauri::command(async)]
-pub fn voice_start(speech: State<Speech>) -> Result<()> {
-    speech.start()
-}
-
-#[tauri::command(async)]
 pub fn voice_level(speech: State<Speech>) -> Listening {
-    speech.status()
-}
-
-#[tauri::command(async)]
-pub fn voice_stop(speech: State<Speech>) -> Result<String> {
-    speech.stop()
-}
-
-#[tauri::command(async)]
-pub fn voice_cancel(speech: State<Speech>) {
-    speech.cancel();
-}
-
-#[tauri::command(async)]
-pub fn voice_analyse(text: String) -> Result<VoiceSummary> {
-    if text.trim().is_empty() || text.chars().count() > voice::MAX_CHARACTERS {
-        return Err(Error::text("Say something first, in up to 5000 characters."));
-    }
-    Ok(voice::analyse(&text))
+    speech.level()
 }

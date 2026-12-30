@@ -37,7 +37,7 @@ body {
 }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
-input, .transcript, .list { user-select: text; }
+input, .list { user-select: text; }
 button:disabled { cursor: not-allowed; opacity: 0.55; }
 h1, h2, p, ul, ol, figure { margin: 0; }
 h1 { font: 700 40px/1.05 var(--display); letter-spacing: -0.03em; }

@@ -6,11 +6,14 @@ use chrono::{Duration, NaiveDateTime};
 use serde::Serialize;
 use ts_rs::TS;
 
+use crate::agent::{self, Earlier, Period, Records, Report};
 use crate::browser::BrowserContext;
 use crate::classify::{self, RuleKind, Rules, State, Target};
 use crate::coach::{Coach, Now, Suggestion};
-use crate::db::{self, Db, Measured, Preferences, Session, SessionKind};
-use crate::history::{self, AppTime, Averages, HEATMAP_DAYS, Outlook, Patterns, PcDay, PhoneDay, Run, Trends};
+use crate::db::{self, Db, Measured, Mode, Preferences, Session, SessionKind};
+use crate::history::{
+    self, AppTime, Averages, HEATMAP_DAYS, Outlook, Patterns, PcDay, PhoneDay, Run, Span, Split, Trends,
+};
 use crate::sensor::Window;
 use crate::time;
 
@@ -75,6 +78,14 @@ pub struct Live {
     pub distractions: Option<i64>,
     #[ts(type = "number | null")]
     pub switches: Option<i64>,
+    /// The running session's focus score, from 0 to 100, after its first minute.
+    #[ts(type = "number | null")]
+    pub score: Option<i64>,
+    /// Whether the microphone is on, and what has been heard this session:
+    /// talk about work, unclear talk, and chit-chat.
+    pub microphone: bool,
+    pub talk: Split,
+    pub last_talk: Option<State>,
     /// The focus session that just finished, until the user moves on.
     pub finished: Option<Session>,
     pub suggestion: Option<Suggestion>,
@@ -117,55 +128,51 @@ struct Tracker {
     session: Session,
     began: NaiveDateTime,
     last: Option<(NaiveDateTime, State)>,
-    observed_ms: i64,
-    focused_ms: i64,
-    distracted_ms: i64,
-    measured: Measured,
+    apps: Vec<Span>,
+    talk: Vec<Span>,
+    switches: i64,
 }
 
 impl Tracker {
     fn new(session: Session, now: NaiveDateTime) -> Self {
-        Tracker {
-            session,
-            began: now,
-            last: None,
-            observed_ms: 0,
-            focused_ms: 0,
-            distracted_ms: 0,
-            measured: Measured::default(),
-        }
+        Tracker { session, began: now, last: None, apps: Vec::new(), talk: Vec::new(), switches: 0 }
     }
 
     fn observe(&mut self, now: NaiveDateTime, state: State, switched: bool) {
-        let before = self.last.replace((now, state));
-        let gap =
-            before.map(|(at, _)| (now - at).num_milliseconds()).filter(|gap| (0..=MAX_SAMPLE_GAP_MS).contains(gap));
-        if let (Some(gap), Some((_, state))) = (gap, before) {
-            self.observed_ms += gap;
-            match state {
-                State::Focused => self.focused_ms += gap,
-                State::Distracted => self.distracted_ms += gap,
-                State::Neutral => {}
-            }
+        self.switches += i64::from(switched);
+        let Some((start, before)) = self.last.replace((now, state)) else { return };
+        if !(0..=MAX_SAMPLE_GAP_MS).contains(&(now - start).num_milliseconds()) {
+            return;
         }
-        let was = before.filter(|_| gap.is_some()).map(|(_, state)| state);
-        if state == State::Distracted && was != Some(State::Distracted) {
-            self.measured.distractions += 1;
-            self.measured.interruptions += i64::from(was == Some(State::Focused));
+        match self.apps.last_mut() {
+            Some(span) if span.state == before && span.end == start => span.end = now,
+            _ => self.apps.push(Span { start, end: now, state: before }),
         }
-        self.measured.switches += i64::from(switched);
     }
 
     fn result(&self, actual_seconds: i64) -> Measured {
-        let observed = self.observed_ms / 1000;
+        let mut spans: Vec<Span> = Vec::new();
+        for span in history::judged(&self.apps, &self.talk) {
+            match spans.last_mut() {
+                Some(last) if last.state == span.state && last.end == span.start => last.end = span.end,
+                _ => spans.push(span),
+            }
+        }
+        let totals = history::add_up(&spans);
+        let observed = totals.total();
         let coverage = if actual_seconds > 0 { (observed as f64 / actual_seconds as f64).min(1.0) } else { 0.0 };
+        let follows = |pair: &&[Span]| {
+            pair[0].state == State::Focused && pair[1].state == State::Distracted && pair[0].end == pair[1].start
+        };
         Measured {
             observed,
-            focused: self.focused_ms / 1000,
-            distracted: self.distracted_ms / 1000,
+            focused: totals.focused,
+            distracted: totals.distracted,
+            distractions: spans.iter().filter(|span| span.state == State::Distracted).count() as i64,
+            interruptions: spans.windows(2).filter(follows).count() as i64,
+            switches: self.switches,
             coverage,
             complete: coverage >= 0.8 && time::seconds(self.session.started_at, self.began) <= 2,
-            ..self.measured.clone()
         }
     }
 }
@@ -181,7 +188,10 @@ struct Inner {
     settling: Option<(Window, NaiveDateTime)>,
     state: Option<State>,
     tracker: Option<Tracker>,
+    /// The focus session before, which may still get its last words judged.
+    ended: Option<Tracker>,
     finished: Option<Session>,
+    microphone: bool,
     coach: Coach,
     patterns: Option<(NaiveDateTime, Patterns)>,
     cleaned: Option<chrono::NaiveDate>,
@@ -243,7 +253,13 @@ impl Engine {
             inner.tracker = session.clone().map(|session| Tracker::new(session, now));
         }
 
-        let switched = if preferences.monitoring { self.observe(inner, now, window, idle)? } else { false };
+        let apps_hidden = session.as_ref().is_some_and(|session| session.mode == Mode::Voice);
+        if apps_hidden && inner.window.is_some() {
+            self.db.close_activity(Some(now))?;
+            self.forget_window(inner, preferences.monitoring);
+        }
+        let switched =
+            if preferences.monitoring && !apps_hidden { self.observe(inner, now, window, idle)? } else { false };
         let state = inner.state.filter(|_| inner.status == Status::Active);
         if let (Some(tracker), Some(state)) = (&mut inner.tracker, state) {
             tracker.observe(now, state, switched);
@@ -266,6 +282,14 @@ impl Engine {
             notices.push(Notice::Suggestion(suggestion.message));
         }
         Ok(notices)
+    }
+
+    /// Start over with the window in front, as when monitoring is turned on.
+    fn forget_window(&self, inner: &mut Inner, monitoring: bool) {
+        inner.window = None;
+        inner.state = None;
+        inner.settling = None;
+        inner.status = if monitoring { Status::Starting } else { Status::Paused };
     }
 
     /// Record the window in front. Returns whether the user changed app.
@@ -332,23 +356,64 @@ impl Engine {
                 inner.coach.session_completed(session.actual_seconds, now);
             }
             inner.finished = self.db.session(session.id)?;
+            inner.ended = Some(tracker);
         }
         Ok(session.completed.then_some(session.kind))
+    }
+
+    /// The session that wants the microphone, if any.
+    pub fn listens(&self) -> Option<i64> {
+        let inner = self.inner();
+        inner.tracker.as_ref().filter(|tracker| tracker.session.mode.listens()).map(|tracker| tracker.session.id)
+    }
+
+    pub fn set_microphone(&self, on: bool) {
+        self.inner().microphone = on;
+    }
+
+    /// Count a stretch of conversation. This can arrive just after the end.
+    pub fn hear(&self, session: i64, talk: Span) -> Result<()> {
+        let mut inner = self.inner();
+        let inner = &mut *inner;
+        let running = inner.tracker.as_mut().filter(|tracker| tracker.session.id == session);
+        let over = running.is_none();
+        let Some(tracker) = running.or(inner.ended.as_mut().filter(|tracker| tracker.session.id == session)) else {
+            return Ok(());
+        };
+        let Some(saved) = self.db.session(session)? else { return Ok(()) };
+        let end = if over { saved.started_at + Duration::seconds(saved.actual_seconds) } else { saved.ends_at };
+        let talk = Span { start: talk.start.max(saved.started_at), end: talk.end.min(end), ..talk };
+        if talk.start >= talk.end {
+            return Ok(());
+        }
+        self.db.save_talk(session, &talk)?;
+        tracker.talk.push(talk);
+        if over {
+            self.db.save_measured(session, &tracker.result(saved.actual_seconds))?;
+            if inner.finished.as_ref().is_some_and(|finished| finished.id == session) {
+                inner.finished = self.db.session(session)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn live(&self) -> Live {
         let inner = self.inner();
         let active = inner.window.as_ref().filter(|_| inner.status == Status::Active);
-        let measured =
-            inner.tracker.as_ref().filter(|tracker| tracker.observed_ms > 0).map(|tracker| &tracker.measured);
+        let measured = inner.tracker.as_ref().map(|tracker| tracker.result(0)).filter(|value| value.observed > 0);
+        let talk = inner.tracker.as_ref().map(|tracker| tracker.talk.as_slice()).unwrap_or_default();
         Live {
             status: inner.status,
             app: active.map(|window| window.process.clone()),
             state: active.and(inner.state),
             target: active.and_then(|window| classify::target(&window.process, &window.title)),
             session: inner.tracker.as_ref().map(|tracker| tracker.session.clone()),
-            distractions: measured.map(|value| value.distractions),
-            switches: measured.map(|value| value.switches),
+            distractions: measured.as_ref().map(|value| value.distractions),
+            switches: measured.as_ref().map(|value| value.switches),
+            score: measured.as_ref().and_then(|value| value.split().score()),
+            microphone: inner.microphone,
+            talk: history::add_up(talk),
+            last_talk: talk.last().map(|talk| talk.state),
             finished: inner.finished.clone(),
             suggestion: inner.coach.current().cloned(),
         }
@@ -356,16 +421,24 @@ impl Engine {
 
     // Actions
 
-    pub fn start(&self, kind: SessionKind, minutes: i64, now: NaiveDateTime) -> Result<Session> {
+    pub fn start(&self, kind: SessionKind, mode: Mode, minutes: i64, now: NaiveDateTime) -> Result<Session> {
         let session = self
             .db
-            .start_session(kind, minutes * 60, now)?
+            .start_session(kind, mode, minutes * 60, now)?
             .ok_or_else(|| Error::text("A timer is already running."))?;
         let mut inner = self.inner();
         self.finish_tracking(&mut inner, now)?;
         inner.finished = None;
         inner.tracker = Some(Tracker::new(session.clone(), now));
         Ok(session)
+    }
+
+    /// Undo a start, when the microphone it needs can't be opened.
+    pub fn discard(&self, id: i64) -> Result<()> {
+        let mut inner = self.inner();
+        self.db.discard_session(id)?;
+        inner.tracker = inner.tracker.take().filter(|tracker| tracker.session.id != id);
+        Ok(())
     }
 
     pub fn end(&self, now: NaiveDateTime) -> Result<()> {
@@ -396,10 +469,7 @@ impl Engine {
         let before = inner.preferences.replace(values.clone());
         if before.as_ref().is_none_or(|before| before.monitoring != values.monitoring) {
             self.db.close_activity(Some(now))?;
-            inner.window = None;
-            inner.state = None;
-            inner.settling = None;
-            inner.status = if values.monitoring { Status::Starting } else { Status::Paused };
+            self.forget_window(&mut inner, values.monitoring);
         }
         if before.is_none_or(|before| before.retention_days != values.retention_days) {
             self.db.delete_expired(values.retention_days, now)?;
@@ -441,7 +511,8 @@ impl Engine {
         let rules = self.rules();
         let midnight = time::midnight(now);
         let records = self.db.activity_since(Some(midnight))?;
-        Ok(Day { pc: history::pc_day(&records, &rules, now), phone: self.phone_day(now)? })
+        let talk = self.db.talk_since(midnight)?;
+        Ok(Day { pc: history::pc_day(&records, &talk, &rules, now), phone: self.phone_day(now)? })
     }
 
     pub fn phone_day(&self, now: NaiveDateTime) -> Result<PhoneDay> {
@@ -451,10 +522,47 @@ impl Engine {
         Ok(history::phone_day(&records, &self.db.focus_intervals(midnight)?, &self.rules(), now))
     }
 
+    /// What the agent makes of today, or of the last seven days.
+    pub fn report(&self, period: Period, now: NaiveDateTime) -> Result<Report> {
+        let rules = self.rules();
+        let days = |count| Duration::days(count);
+        let today = time::midnight(now);
+        let from = if period == Period::Today { today } else { today - days(6) };
+        let activity = self.db.activity_since(Some(from - days(7)))?;
+        let talk = self.db.talk_since(from - days(7))?;
+        let time_in = |from, to| history::pc_time(&activity, &talk, &rules, from, to);
+
+        let earlier = match period {
+            // The last day with enough on it, so Monday looks back to Friday.
+            Period::Today => (1..=7).find_map(|ago| {
+                let start = today - days(ago);
+                let pc = time_in(start, start + days(1));
+                let name = if ago == 1 { "yesterday".into() } else { start.format("on %A").to_string() };
+                agent::enough(&pc).then_some(Earlier { name, pc })
+            }),
+            Period::Week => {
+                let pc = time_in(from - days(7), from);
+                agent::enough(&pc).then_some(Earlier { name: "in the 7 days before".into(), pc })
+            }
+        };
+        let mut phone_seconds = 0;
+        for ago in 0..=(today - from).num_days() {
+            let end = if ago == 0 { now } else { today - days(ago - 1) - Duration::seconds(1) };
+            phone_seconds += self.phone_day(end)?.focus_seconds;
+        }
+        let records = Records {
+            pc: time_in(from, now),
+            hours: history::hours(&activity, &talk, &rules, from, now),
+            sessions: self.db.sessions_since(from)?,
+            phone_seconds,
+        };
+        Ok(agent::report(period, &records, earlier.as_ref()))
+    }
+
     pub fn insights(&self, now: NaiveDateTime) -> Result<Insights> {
         let rules = self.rules();
         let since = time::midnight(now) - Duration::days(HEATMAP_DAYS - 1);
-        let trends = history::trends(&self.db.activity_since(Some(since))?, &rules, now);
+        let trends = history::trends(&self.db.activity_since(Some(since))?, &self.db.talk_since(since)?, &rules, now);
         let patterns = history::patterns(&self.db.activity_since(None)?, &rules);
         let outlook = patterns.outlook(now, self.live().state);
         Ok(Insights { trends, averages: patterns.averages, apps: patterns.apps, outlook })
@@ -521,7 +629,7 @@ mod tests {
     #[test]
     fn passing_over_a_window_is_not_a_switch() {
         let mut pc = Pc::new();
-        pc.engine.start(SessionKind::Focus, 25, pc.now).unwrap();
+        pc.engine.start(SessionKind::Focus, Mode::Apps, 25, pc.now).unwrap();
         pc.using("code.exe", "", 60);
         pc.using("steam.exe", "", 2);
         pc.using("code.exe", "", 10);
@@ -556,7 +664,7 @@ mod tests {
     #[test]
     fn a_full_session_is_measured_and_announced() {
         let mut pc = Pc::new();
-        pc.engine.start(SessionKind::Focus, 25, pc.now).unwrap();
+        pc.engine.start(SessionKind::Focus, Mode::Apps, 25, pc.now).unwrap();
         pc.using("code.exe", "", 1200);
         let notices = pc.using("steam.exe", "", 301);
         assert!(notices.contains(&Notice::SessionDone(SessionKind::Focus)));
@@ -571,8 +679,8 @@ mod tests {
     #[test]
     fn ending_early_saves_what_was_seen() {
         let mut pc = Pc::new();
-        pc.engine.start(SessionKind::Focus, 45, pc.now).unwrap();
-        assert!(pc.engine.start(SessionKind::Break, 5, pc.now).is_err());
+        pc.engine.start(SessionKind::Focus, Mode::Apps, 45, pc.now).unwrap();
+        assert!(pc.engine.start(SessionKind::Break, Mode::Apps, 5, pc.now).is_err());
         pc.using("code.exe", "", 600);
         pc.engine.end(pc.now).unwrap();
         let finished = pc.engine.live().finished.unwrap();
@@ -580,6 +688,86 @@ mod tests {
         assert!(pc.engine.end(pc.now).is_err());
         pc.engine.clear_finished();
         assert!(pc.engine.live().finished.is_none());
+    }
+
+    fn talk(pc: &Pc, seconds_ago: i64, seconds: i64, state: State) -> Span {
+        let start = pc.now - Duration::seconds(seconds_ago);
+        Span { start, end: start + Duration::seconds(seconds), state }
+    }
+
+    #[test]
+    fn the_agent_looks_back_to_the_last_working_day() {
+        // 4 May 2026 is a Monday, and 1 May the Friday before.
+        let pc = Pc::new();
+        let db = &pc.engine.db;
+        db.insert("code.exe", "", "2026-05-01T10:00:00", 3000);
+        db.insert("steam.exe", "", "2026-05-01T14:00:00", 600);
+        db.insert("code.exe", "", "2026-05-04T07:00:00", 1800);
+        db.insert("steam.exe", "", "2026-05-04T08:00:00", 1800);
+        let report = |period| pc.engine.report(period, pc.now).unwrap();
+        let today = report(Period::Today);
+        assert_eq!((today.score, today.recorded_seconds), (Some(50), 3600));
+        assert!(today.summary.contains("down from 83 on Friday"), "{}", today.summary);
+        assert_eq!(today.tips[0].reason.matches("up from 10m on Friday").count(), 1, "{:?}", today.tips);
+        let week = report(Period::Week);
+        assert_eq!((week.score, week.recorded_seconds), (Some(67), 7200));
+        assert!(week.tips[0].reason.starts_with("Steam took 40m in the last 7 days"), "{:?}", week.tips);
+    }
+
+    #[test]
+    fn chit_chat_lowers_the_score_and_work_talk_does_not() {
+        let mut pc = Pc::new();
+        let id = pc.engine.start(SessionKind::Focus, Mode::Both, 25, pc.now).unwrap().id;
+        assert_eq!(pc.engine.listens(), Some(id));
+        pc.using("code.exe", "", 601);
+        assert_eq!(pc.engine.live().score, Some(100));
+        pc.engine.hear(id, talk(&pc, 300, 60, State::Focused)).unwrap();
+        assert_eq!(pc.engine.live().score, Some(100));
+        pc.engine.hear(id, talk(&pc, 200, 150, State::Distracted)).unwrap();
+        let live = pc.engine.live();
+        assert_eq!((live.score, live.distractions, live.last_talk), (Some(75), Some(1), Some(State::Distracted)));
+        assert_eq!((live.talk.focused, live.talk.distracted), (60, 150));
+        assert!(pc.engine.day(pc.now).unwrap().pc.score.unwrap() < 80);
+    }
+
+    #[test]
+    fn voice_only_sessions_ignore_apps() {
+        let mut pc = Pc::new();
+        pc.using("code.exe", "", 60);
+        let id = pc.engine.start(SessionKind::Focus, Mode::Voice, 25, pc.now).unwrap().id;
+        let before = pc.engine.day(pc.now).unwrap().pc.totals;
+        pc.using("steam.exe", "", 120);
+        assert_eq!((pc.engine.live().score, pc.engine.live().app), (None, None));
+        assert_eq!(pc.engine.day(pc.now).unwrap().pc.totals, before);
+        pc.engine.hear(id, talk(&pc, 100, 90, State::Focused)).unwrap();
+        assert_eq!(pc.engine.live().score, Some(100));
+        pc.engine.end(pc.now).unwrap();
+        pc.using("code.exe", "", 5);
+        assert_eq!((pc.engine.live().status, pc.engine.listens()), (Status::Active, None));
+    }
+
+    #[test]
+    fn the_last_words_count_after_the_end() {
+        let mut pc = Pc::new();
+        let id = pc.engine.start(SessionKind::Focus, Mode::Both, 25, pc.now).unwrap().id;
+        pc.using("code.exe", "", 301);
+        pc.engine.end(pc.now).unwrap();
+        assert_eq!(pc.engine.live().finished.unwrap().score, Some(100));
+        // Half of this falls after the end, so only half counts.
+        pc.engine.hear(id, talk(&pc, 60, 120, State::Distracted)).unwrap();
+        let finished = pc.engine.live().finished.unwrap();
+        assert_eq!((finished.score, finished.distractions), (Some(80), Some(1)));
+        pc.engine.hear(id + 1, talk(&pc, 60, 60, State::Distracted)).unwrap();
+        assert_eq!(pc.engine.db.talk_since(pc.now - Duration::days(1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_session_without_its_microphone_is_undone() {
+        let pc = Pc::new();
+        let id = pc.engine.start(SessionKind::Focus, Mode::Voice, 25, pc.now).unwrap().id;
+        pc.engine.discard(id).unwrap();
+        assert!(pc.engine.live().session.is_none() && pc.engine.db.session(id).unwrap().is_none());
+        assert!(pc.engine.start(SessionKind::Focus, Mode::Apps, 25, pc.now).is_ok());
     }
 
     #[test]
@@ -597,7 +785,7 @@ mod tests {
     #[test]
     fn deleting_history_clears_the_day_and_keeps_sessions() {
         let mut pc = Pc::new();
-        pc.engine.start(SessionKind::Focus, 25, pc.now).unwrap();
+        pc.engine.start(SessionKind::Focus, Mode::Apps, 25, pc.now).unwrap();
         pc.using("code.exe", "", 60);
         pc.engine.end(pc.now).unwrap();
         pc.engine.delete_activity().unwrap();

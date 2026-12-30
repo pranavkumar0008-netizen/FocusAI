@@ -1,25 +1,27 @@
-import { ArrowRight, Coffee, Smartphone, Sparkles } from "lucide-react";
+import { ArrowRight, Coffee, Compass, Sparkles } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 import type { Day } from "../bindings/Day";
-import type { Insights } from "../bindings/Insights";
 import type { Live } from "../bindings/Live";
+import type { Mode } from "../bindings/Mode";
 import type { State } from "../bindings/State";
 import type { Target } from "../bindings/Target";
 import { api } from "../lib/api.ts";
-import { AppBars, BalanceBar, WeekChart } from "../components/charts.tsx";
+import { BalanceBar } from "../components/charts.tsx";
 import { Hero } from "../components/Hero.tsx";
-import { Counting } from "../components/Numbers.tsx";
+import { Countdown } from "../components/Numbers.tsx";
+import { ScoreRing } from "../components/ScoreRing.tsx";
 import { Button, Card, Choice, Empty, Message } from "../components/ui.tsx";
-import { type Data, useAction } from "../hooks/useData.ts";
+import { VoiceMeter } from "../components/VoiceMeter.tsx";
+import { type Data, useAction, useData, useNow } from "../hooks/useData.ts";
 import type { Timer } from "../hooks/useLive.ts";
 import type { Preferred } from "../hooks/usePreferences.ts";
-import { formatDuration, friendlyApp, greeting, plural, STATE_OPTIONS } from "../lib/format.ts";
+import { formatDuration, friendlyApp, plural, secondsLeft, STATE_OPTIONS } from "../lib/format.ts";
+import { distractionsOf, reasonFor, VERDICTS, verdictOf } from "../lib/score.ts";
 
 export interface Shared {
   timer: Timer;
   day: Data<Day>;
-  insights: Data<Insights>;
   preferences: Preferred;
   openFocus: () => void;
   goTo: (page: string) => void;
@@ -28,17 +30,25 @@ export interface Shared {
 
 const NOW_LABELS: Record<State, string> = { focused: "Focused", neutral: "Neutral", distracted: "Distracted" };
 
-function daySentence(day: Day | null) {
-  if (!day) return "Looking at your day.";
-  const { totals, longest_focus: longest } = day.pc;
-  if (totals.focused + totals.neutral + totals.distracted === 0) return "Nothing recorded yet. Pick a length and make a start.";
-  if (totals.focused < 60) return "No focus time yet today. One short session is a good way in.";
-  const stretch = longest >= 60 ? ` Your best stretch was ${formatDuration(longest)}.` : "";
-  return `You have focused for ${formatDuration(totals.focused)} so far.${stretch}`;
+const waitingFor = (mode: Mode) =>
+  mode === "voice" ? "The score appears once a minute of conversation has been heard." : "The score appears after the first minute.";
+
+function Reasons({ title, items, empty }: { title: string; items: { name: string; seconds: number; state: State }[]; empty: string }) {
+  return (
+    <div>
+      <h3>{title}</h3>
+      {items.length ? (
+        <ul className="mini-list">
+          {items.map((item) => <li key={`${item.name}-${item.state}`}><i className={item.state} aria-hidden="true" /><span>{item.name}</span><b>{formatDuration(item.seconds)}</b></li>)}
+        </ul>
+      ) : <p className="muted">{empty}</p>}
+    </div>
+  );
 }
 
 function nowText(live: Live | null) {
   if (!live) return "Connecting";
+  if (live.session?.mode === "voice") return "Judging conversation only";
   if (live.status === "active" && live.state && live.app) return `${NOW_LABELS[live.state]} in ${friendlyApp(live.app)}`;
   return { paused: "Monitoring is paused", starting: "Starting", away: "Away from the PC", active: "Starting" }[live.status];
 }
@@ -106,61 +116,54 @@ function Suggestion({ timer, minutes, openFocus }: { timer: Timer; minutes: numb
   );
 }
 
-function PhoneCard({ day, goTo }: { day: Day | null; goTo: (page: string) => void }) {
-  const phone = day?.phone;
-  const total = phone ? phone.totals.focused + phone.totals.neutral + phone.totals.distracted : 0;
-  return (
-    <Card title="Phone">
-      {phone && total > 0 ? (
-        <>
-          <p className="figure"><Counting value={total} /></p>
-          <p className="muted">
-            {phone.focus_opens > 0
-              ? `${formatDuration(phone.focus_seconds)} of it during focus sessions, across ${plural(phone.focus_opens, "app open")}.`
-              : "None of it during focus sessions."}
-          </p>
-          <ul className="mini-list">
-            {phone.apps.slice(0, 4).map((app) => (
-              <li key={`${app.name}-${app.state}`}><i className={app.state} aria-hidden="true" /><span>{app.name}</span><b>{formatDuration(app.seconds)}</b></li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        <div className="phone-empty">
-          <Smartphone size={30} strokeWidth={1.5} aria-hidden="true" />
-          <p>No phone activity today. A connected phone fills the inner ring.</p>
-          <Button onClick={() => goTo("phone")}>Phone settings</Button>
-        </div>
-      )}
+const todaysReport = () => api.report("today");
+
+function TopTip({ onOpen }: { onOpen: () => void }) {
+  const tip = useData(todaysReport, 30_000).data?.tips[0];
+  return tip && (
+    <Card className="top-tip">
+      <Compass size={20} aria-hidden="true" />
+      <p><strong>{tip.action}</strong><br /><span className="muted small">{tip.reason}</span></p>
+      <button type="button" className="link arrow" onClick={onOpen}>Full report <ArrowRight size={14} /></button>
     </Card>
   );
 }
 
-export function Today({ timer, day, insights, preferences, openFocus, goTo, refreshHistory }: Shared) {
+export function Today({ timer, day, preferences, openFocus, goTo, refreshHistory }: Shared) {
   const { live } = timer;
-  const totals = day.data?.pc.totals;
-  const classified = totals ? totals.focused + totals.distracted : 0;
+  const session = live?.session ?? null;
+  const focusing = session?.kind === "focus";
+  const now = useNow(session ? 1000 : 30_000);
+  const pc = day.data?.pc ?? null;
+  const today = pc?.score ?? null;
   const minutes = preferences.data?.focus_minutes ?? 25;
-  const week = insights.data?.trends.week ?? [];
+  const left = session ? secondsLeft(session.ends_at, now) : 0;
+  const lost = pc ? distractionsOf(pc).slice(0, 4) : [];
+  const spent = pc?.apps.filter((app) => app.state !== "distracted").slice(0, 4) ?? [];
+  const recorded = pc !== null && pc.totals.focused + pc.totals.neutral + pc.totals.distracted > 0;
+
+  // While a session runs, everything here is about that session.
+  const score = focusing ? live?.score ?? null : today;
+  const title = focusing && score === null ? "Session running" : VERDICTS[verdictOf(score)];
+  const line = focusing
+    ? score === null ? waitingFor(session.mode) : `${plural(live?.distractions ?? 0, "distraction")} this session.`
+    : reasonFor(pc);
 
   return (
     <>
       <Hero
-        timer={timer} minutes={minutes} onMinutes={(value) => preferences.update({ focus_minutes: value })} day={day.data} onOpen={openFocus}
-        title={greeting(new Date().getHours())} line={daySentence(day.data)}
-        badge={<NowBadge live={live} onSaved={refreshHistory} />}
-        centre={(
-          <>
-            <span>Focus today</span>
-            <strong><Counting value={totals?.focused ?? 0} format={(value) => (value < 60 ? "0m" : formatDuration(value))} /></strong>
-            {totals && classified > 0 && <span>{Math.round((totals.focused / classified) * 100)}% focus share</span>}
-          </>
-        )}
-      />
+        timer={timer} minutes={minutes} onMinutes={(value) => preferences.update({ focus_minutes: value })} onOpen={openFocus}
+        title={title} line={line} badge={<><NowBadge live={live} onSaved={refreshHistory} />{live && <VoiceMeter live={live} />}</>}
+      >
+        <ScoreRing score={score} label={focusing ? "This session" : "Focus score today"}>
+          {session ? <span className="score-timer"><Countdown seconds={left} /> {focusing ? "left" : "of break left"}</span> : <span>out of 100</span>}
+          {focusing && today !== null && <span>Today {today}</span>}
+        </ScoreRing>
+      </Hero>
       <AnimatePresence>
         {preferences.data?.monitoring === false && (
           <motion.div className="banner" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96 }}>
-            <p><strong>Monitoring is paused.</strong> Turn it on to fill in your day. Everything stays on your own devices.</p>
+            <p><strong>Monitoring is paused.</strong> Turn it on to get a score from the apps in use. Everything stays on this PC.</p>
             <Button kind="primary" disabled={preferences.busy} onClick={() => preferences.update({ monitoring: true })}>Turn on</Button>
           </motion.div>
         )}
@@ -168,22 +171,22 @@ export function Today({ timer, day, insights, preferences, openFocus, goTo, refr
       <Suggestion timer={timer} minutes={minutes} openFocus={openFocus} />
       <Message error>{day.error || preferences.error}</Message>
 
-      <div className="bento">
-        <Card title="Where today went">
-          {totals && totals.focused + totals.neutral + totals.distracted > 0 ? (
-            <>
-              <BalanceBar totals={totals} />
-              <AppBars apps={(day.data?.pc.apps ?? []).slice(0, 5)} name={(app) => friendlyApp(app.name)} />
-            </>
-          ) : <Empty title="A blank page">Your apps will appear here as you work.</Empty>}
-        </Card>
-        <PhoneCard day={day.data} goTo={goTo} />
-        <Card title="This week" className="full" action={<button type="button" className="link arrow" onClick={() => goTo("insights")}>All insights <ArrowRight size={14} /></button>}>
-          {week.some(({ totals: sum }) => sum.focused + sum.neutral + sum.distracted > 0)
-            ? <WeekChart days={week} />
-            : <Empty title="The week starts here">Each day adds a column.</Empty>}
-        </Card>
-      </div>
+      <TopTip onOpen={() => goTo("coach")} />
+      <Card title="Today's time" hint="Focus counts fully towards the score, neutral counts half, and distracting counts nothing.">
+        {recorded ? (
+          <>
+            <BalanceBar totals={pc.totals} />
+            <div className="reasons">
+              <Reasons title="Distracted by" items={lost.map((item) => ({ ...item, state: "distracted" as const }))} empty="Nothing for more than a minute." />
+              <Reasons
+                title="Spent on" empty="No work apps yet."
+                items={[...spent.map((app) => ({ ...app, name: friendlyApp(app.name) })), ...(pc.talk.focused >= 60 ? [{ name: "Work talk", seconds: pc.talk.focused, state: "focused" as const }] : [])]}
+              />
+            </div>
+            <button type="button" className="link arrow" onClick={() => goTo("categories")}>Change what an app counts as <ArrowRight size={14} /></button>
+          </>
+        ) : <Empty title="A blank page">Focus and distractions will appear here as you work.</Empty>}
+      </Card>
     </>
   );
 }

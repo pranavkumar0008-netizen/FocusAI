@@ -28,7 +28,7 @@ use subtle::ConstantTimeEq;
 use ts_rs::TS;
 
 use crate::browser::bearer;
-use crate::db::{Device, FOCUS_MINUTES, PhoneUse, SessionKind};
+use crate::db::{Device, FOCUS_MINUTES, Mode, PhoneUse, SessionKind};
 use crate::engine::{Engine, Error, Result};
 use crate::{secret, time};
 
@@ -257,7 +257,7 @@ async fn start_session(Shared(app): App, Json(body): Json<Value>) -> Answer {
         .as_i64()
         .filter(|minutes| FOCUS_MINUTES.contains(minutes))
         .ok_or_else(|| Reply::new(StatusCode::BAD_REQUEST, "Choose one of the available durations."))?;
-    match app.engine.start(SessionKind::Focus, minutes, time::now()) {
+    match app.engine.start(SessionKind::Focus, Mode::Apps, minutes, time::now()) {
         Ok(_) => Ok((StatusCode::CREATED, Json(json!({ "session": session_json(&app.engine)? }))).into_response()),
         Err(Error::Message(message)) => Err(Reply(StatusCode::CONFLICT, message)),
         Err(error) => Err(error.into()),

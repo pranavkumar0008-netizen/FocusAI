@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import type { Live } from "../bindings/Live";
+import type { Mode } from "../bindings/Mode";
 import { api } from "../lib/api.ts";
 import { useAction } from "./useData.ts";
 
@@ -28,7 +29,7 @@ export function useLive() {
     live,
     busy,
     error,
-    startFocus: (minutes: number) => act(() => api.startFocus(minutes)),
+    startFocus: (minutes: number, mode: Mode = "apps") => act(() => api.startFocus(minutes, mode)),
     startBreak: () => act(api.startBreak),
     end: () => act(api.endSession),
     clearFinished: () => act(api.clearFinished),

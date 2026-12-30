@@ -1,21 +1,13 @@
 import { motion } from "motion/react";
 import type { ReactNode } from "react";
-import type { Day } from "../bindings/Day";
-import { useNow } from "../hooks/useData.ts";
 import type { Timer } from "../hooks/useLive.ts";
-import { formatClock, secondsLeft } from "../lib/format.ts";
 import { rise } from "../lib/motion.ts";
-import { DayDial } from "./DayDial.tsx";
-import { Countdown } from "./Numbers.tsx";
 import { SessionControls } from "./SessionControls.tsx";
 
-export function Hero({ title, line, badge, timer, minutes, onMinutes, day, centre, onOpen }: {
+export function Hero({ title, line, badge, timer, minutes, onMinutes, onOpen, children }: {
   title: string; line: string; badge?: ReactNode; timer: Timer; minutes: number; onMinutes: (minutes: number) => void;
-  day: Day | null; centre: ReactNode; onOpen: () => void;
+  onOpen: () => void; children: ReactNode;
 }) {
-  const session = timer.live?.session;
-  const now = useNow(session ? 1000 : 30_000);
-  const left = session ? secondsLeft(session.ends_at, now) : 0;
   return (
     <motion.section className="hero" variants={rise}>
       <div className="hero-copy">
@@ -34,15 +26,7 @@ export function Hero({ title, line, badge, timer, minutes, onMinutes, day, centr
         <p className="lede">{line}</p>
         <SessionControls timer={timer} minutes={minutes} onMinutes={onMinutes} onOpen={onOpen} />
       </div>
-      <DayDial pc={day?.pc.segments} phone={day?.phone.segments} progress={session ? 1 - left / session.planned_seconds : null}>
-        {session ? (
-          <>
-            <span>{session.kind === "break" ? "On a break" : "Focusing"}</span>
-            <strong><Countdown seconds={left} /></strong>
-            <span>until {formatClock(session.ends_at)}</span>
-          </>
-        ) : centre}
-      </DayDial>
+      {children}
     </motion.section>
   );
 }

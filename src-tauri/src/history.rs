@@ -9,7 +9,7 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::classify::{Rules, State};
+use crate::classify::{self, RuleKind, Rules, State, Target};
 use crate::db::{Activity, PhoneUse};
 use crate::time;
 
@@ -43,6 +43,13 @@ impl Split {
         self.focused + self.neutral + self.distracted
     }
 
+    /// The focus score, from 0 to 100: the share of time spent on focus, with
+    /// neutral time counting half. There is none in the first minute.
+    pub fn score(&self) -> Option<i64> {
+        let total = self.total();
+        (total >= 60).then(|| ((self.focused as f64 + self.neutral as f64 / 2.0) * 100.0 / total as f64).round() as i64)
+    }
+
     fn main_state(&self) -> State {
         if self.focused >= self.distracted && self.focused >= self.neutral {
             State::Focused
@@ -52,6 +59,81 @@ impl Split {
             State::Neutral
         }
     }
+}
+
+/// A stretch of time, and what it counts as.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    pub start: NaiveDateTime,
+    pub end: NaiveDateTime,
+    pub state: State,
+}
+
+impl Span {
+    pub fn seconds(&self) -> i64 {
+        time::seconds(self.start, self.end)
+    }
+
+    fn cut(&self, from: NaiveDateTime, to: NaiveDateTime, state: State) -> Option<Span> {
+        let (start, end) = (self.start.max(from), self.end.min(to));
+        (start < end).then_some(Span { start, end, state })
+    }
+}
+
+pub fn add_up(spans: &[Span]) -> Split {
+    let mut total = Split::default();
+    spans.iter().for_each(|span| total.add(span.state, span.seconds()));
+    total
+}
+
+/// What each moment counts as once conversations are included. Chit-chat or a
+/// distracting app makes it distracted; otherwise work in either is focus. Talk
+/// away from the screen counts by itself. Unclear talk changes nothing.
+///
+/// Both lists are in order of time, and conversations never overlap.
+pub fn judged(apps: &[Span], talk: &[Span]) -> Vec<Span> {
+    let talk: Vec<&Span> = talk.iter().filter(|item| item.state != State::Neutral).collect();
+    let mut result = Vec::with_capacity(apps.len() + talk.len());
+    let mut first = 0;
+    for app in apps {
+        while talk.get(first).is_some_and(|item| item.end <= app.start) {
+            first += 1;
+        }
+        let mut at = app.start;
+        for item in talk[first..].iter().take_while(|item| item.start < app.end) {
+            let both = [app.state, item.state];
+            let state = if both.contains(&State::Distracted) { State::Distracted } else { State::Focused };
+            result.extend(app.cut(at, item.start, app.state));
+            result.extend(app.cut(item.start, item.end, state));
+            at = item.end;
+        }
+        result.extend(app.cut(at, app.end, app.state));
+    }
+    let mut first = 0;
+    for item in talk {
+        while apps.get(first).is_some_and(|app| app.end <= item.start) {
+            first += 1;
+        }
+        let mut at = item.start;
+        for app in apps[first..].iter().take_while(|app| app.start < item.end) {
+            result.extend(item.cut(at, app.start, item.state));
+            at = at.max(app.end);
+        }
+        result.extend(item.cut(at, item.end, item.state));
+    }
+    result.sort_by_key(|span| span.start);
+    result
+}
+
+fn app_spans(records: &[Activity], rules: &Rules) -> Vec<Span> {
+    records
+        .iter()
+        .map(|item| Span {
+            start: item.start,
+            end: item.start + Duration::seconds(item.seconds),
+            state: rules.classify(&item.process, &item.title),
+        })
+        .collect()
 }
 
 /// A stretch of one kind, in minutes since midnight.
@@ -66,7 +148,7 @@ pub struct Segment {
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[ts(export)]
 pub struct AppTime {
-    /// A program such as `code.exe`, or the app's name on a phone.
+    /// A program such as `code.exe`, a distracting site, or an app on a phone.
     pub name: String,
     pub state: State,
     #[ts(type = "number")]
@@ -76,7 +158,12 @@ pub struct AppTime {
 #[derive(Clone, Debug, Default, Serialize, TS)]
 #[ts(export)]
 pub struct PcDay {
+    /// Apps and conversations together.
     pub totals: Split,
+    #[ts(type = "number | null")]
+    pub score: Option<i64>,
+    /// Conversations alone: about work, unclear, and chit-chat.
+    pub talk: Split,
     pub segments: Vec<Segment>,
     pub apps: Vec<AppTime>,
     #[ts(type = "number")]
@@ -103,6 +190,8 @@ pub struct PhoneDay {
 pub struct WeekDay {
     pub date: String,
     pub totals: Split,
+    #[ts(type = "number | null")]
+    pub score: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -169,28 +258,41 @@ fn ranked(apps: HashMap<(String, State), AppTime>, count: usize) -> Vec<AppTime>
     apps
 }
 
-pub fn pc_day(records: &[Activity], rules: &Rules, now: NaiveDateTime) -> PcDay {
-    let midnight = time::midnight(now);
-    let mut day = PcDay::default();
-    let mut segments = Vec::new();
+fn within(spans: &[Span], from: NaiveDateTime, to: NaiveDateTime) -> Vec<Span> {
+    spans.iter().filter_map(|span| span.cut(from, to, span.state)).collect()
+}
+
+pub fn pc_day(records: &[Activity], talk: &[Span], rules: &Rules, now: NaiveDateTime) -> PcDay {
+    pc_time(records, talk, rules, time::midnight(now), now)
+}
+
+/// Like a day, for any stretch of time. Segments count minutes from its start.
+pub fn pc_time(records: &[Activity], talk: &[Span], rules: &Rules, from: NaiveDateTime, to: NaiveDateTime) -> PcDay {
+    let talk = within(talk, from, to);
+    let spans = judged(&within(&app_spans(records, rules), from, to), &talk);
+    let totals = add_up(&spans);
+    let mut day = PcDay { totals, score: totals.score(), talk: add_up(&talk), ..Default::default() };
+    let minute = |at: NaiveDateTime| tenth((at - from).num_seconds() as f64 / 60.0);
+    let segments =
+        spans.iter().map(|span| Segment { state: span.state, start: minute(span.start), end: minute(span.end) });
+    day.segments = merge(segments.collect());
     let mut apps = HashMap::new();
     for item in records {
-        let begin = item.start.max(midnight);
-        let end = (item.start + Duration::seconds(item.seconds)).min(now);
+        let begin = item.start.max(from);
+        let end = (item.start + Duration::seconds(item.seconds)).min(to);
         let used = (end - begin).num_seconds();
         if used <= 0 {
             continue;
         }
         let state = rules.classify(&item.process, &item.title);
-        let minute = |at: NaiveDateTime| tenth((at - midnight).num_seconds() as f64 / 60.0);
-        segments.push(Segment { state, start: minute(begin), end: minute(end) });
-        day.totals.add(state, used);
-        apps.entry((item.process.to_lowercase(), state))
-            .or_insert_with(|| AppTime { name: item.process.clone(), state, seconds: 0 })
-            .seconds += used;
+        // "YouTube" explains a distraction better than "Chrome" does.
+        let name = match classify::target(&item.process, &item.title) {
+            Some(Target { kind: RuleKind::Site, pattern }) if state == State::Distracted => pattern,
+            _ => item.process.clone(),
+        };
+        apps.entry((name.to_lowercase(), state)).or_insert_with(|| AppTime { name, state, seconds: 0 }).seconds += used;
     }
-    day.segments = merge(segments);
-    day.apps = ranked(apps, 6);
+    day.apps = ranked(apps, 12);
     day.longest_focus = day
         .segments
         .iter()
@@ -239,30 +341,45 @@ pub fn phone_day(
     day
 }
 
-pub fn trends(records: &[Activity], rules: &Rules, now: NaiveDateTime) -> Trends {
+/// Call `each` with the part of every span that falls in each clock hour.
+fn by_hour(spans: &[Span], mut each: impl FnMut(NaiveDateTime, State, i64)) {
+    for Span { start, end, state } in spans {
+        let mut at = *start;
+        while at < *end {
+            let hour = at.date().and_hms_opt(at.hour(), 0, 0).unwrap_or(at) + Duration::hours(1);
+            let stop = hour.min(*end);
+            each(at, *state, (stop - at).num_seconds());
+            at = stop;
+        }
+    }
+}
+
+/// Time by hour of the day, from 0 to 23, added up over every day.
+pub fn hours(records: &[Activity], talk: &[Span], rules: &Rules, from: NaiveDateTime, to: NaiveDateTime) -> Vec<Split> {
+    let mut hours = vec![Split::default(); 24];
+    let spans = judged(&within(&app_spans(records, rules), from, to), &within(talk, from, to));
+    by_hour(&spans, |at, state, seconds| hours[at.hour() as usize].add(state, seconds));
+    hours
+}
+
+pub fn trends(records: &[Activity], talk: &[Span], rules: &Rules, now: NaiveDateTime) -> Trends {
     let today = now.date();
     let first = today - Duration::days(HEATMAP_DAYS - 1);
     let mut week: BTreeMap<NaiveDate, Split> =
         (0..WEEK_DAYS).map(|ago| (today - Duration::days(ago), Split::default())).collect();
     let mut heatmap = vec![vec![0; 24]; 7];
-    for item in records {
-        let state = rules.classify(&item.process, &item.title);
-        let end = item.start + Duration::seconds(item.seconds);
-        let mut at = item.start;
-        while at < end {
-            let hour = at.date().and_hms_opt(at.hour(), 0, 0).unwrap_or(at) + Duration::hours(1);
-            let stop = hour.min(end);
-            let used = (stop - at).num_seconds();
-            if let Some(day) = week.get_mut(&at.date()) {
-                day.add(state, used);
-            }
-            if state == State::Focused && at.date() >= first {
-                heatmap[at.weekday().num_days_from_monday() as usize][at.hour() as usize] += used;
-            }
-            at = stop;
+    by_hour(&judged(&app_spans(records, rules), talk), |at, state, used| {
+        if let Some(day) = week.get_mut(&at.date()) {
+            day.add(state, used);
         }
-    }
-    let week = week.into_iter().map(|(date, totals)| WeekDay { date: date.to_string(), totals }).collect();
+        if state == State::Focused && at.date() >= first {
+            heatmap[at.weekday().num_days_from_monday() as usize][at.hour() as usize] += used;
+        }
+    });
+    let week = week
+        .into_iter()
+        .map(|(date, totals)| WeekDay { date: date.to_string(), totals, score: totals.score() })
+        .collect();
     Trends { week, heatmap }
 }
 
@@ -580,7 +697,7 @@ mod tests {
             record("notepad.exe", "", "2026-05-04T00:11:00", 540),
             record("steam.exe", "", "2026-05-04T01:00:00", 600),
         ];
-        let day = pc_day(&records, &Rules::default(), at("2026-05-04T01:05:00"));
+        let day = pc_day(&records, &[], &Rules::default(), at("2026-05-04T01:05:00"));
         assert_eq!(day.totals, Split { focused: 1140, neutral: 0, distracted: 300 });
         assert_eq!(day.segments.len(), 2);
         assert_eq!((day.segments[0].start, day.segments[0].end), (0.0, 20.0));
@@ -591,11 +708,65 @@ mod tests {
     #[test]
     fn a_record_across_midnight_counts_on_both_days() {
         let records = [record("code.exe", "", "2026-05-03T23:30:00", 3600)];
-        let trends = trends(&records, &Rules::default(), at("2026-05-04T12:00:00"));
+        let trends = trends(&records, &[], &Rules::default(), at("2026-05-04T12:00:00"));
         assert_eq!(trends.week.len(), 7);
         assert_eq!((trends.week[5].totals.focused, trends.week[6].totals.focused), (1800, 1800));
         // 3 May 2026 is a Sunday.
         assert_eq!((trends.heatmap[6][23], trends.heatmap[0][0]), (1800, 1800));
+    }
+
+    fn span(start: &str, end: &str, state: State) -> Span {
+        Span { start: at(&format!("2026-05-04T{start}")), end: at(&format!("2026-05-04T{end}")), state }
+    }
+
+    #[test]
+    fn the_score_is_the_share_of_focus() {
+        let score = |focused, neutral, distracted| Split { focused, neutral, distracted }.score();
+        assert_eq!([score(600, 0, 0), score(0, 600, 0), score(0, 0, 600)], [Some(100), Some(50), Some(0)]);
+        assert_eq!((score(300, 200, 100), score(59, 0, 0)), (Some(67), None));
+    }
+
+    #[test]
+    fn conversations_change_what_a_moment_counts_as() {
+        use State::*;
+        let apps = [
+            span("09:00:00", "09:10:00", Focused),
+            span("09:10:00", "09:20:00", Neutral),
+            span("09:20:00", "09:30:00", Distracted),
+        ];
+        let talk = [
+            span("09:02:00", "09:04:00", Distracted),
+            span("09:05:00", "09:06:00", Neutral),
+            span("09:12:00", "09:14:00", Focused),
+            span("09:24:00", "09:26:00", Focused),
+            span("09:28:00", "09:33:00", Distracted),
+        ];
+        let spans = judged(&apps, &talk);
+        assert_eq!(add_up(&spans), Split { focused: 10 * 60, neutral: 8 * 60, distracted: 15 * 60 });
+        assert!(spans.windows(2).all(|pair| pair[0].end == pair[1].start), "no gaps or overlaps");
+        assert_eq!(judged(&[], &talk[..2]), talk[..1], "talk counts without any app");
+    }
+
+    #[test]
+    fn distracting_sites_are_named() {
+        let records = [
+            record("chrome.exe", "Funny cats - YouTube - Google Chrome", "2026-05-04T09:00:00", 600),
+            record("chrome.exe", "Pull requests - GitHub - Google Chrome", "2026-05-04T09:10:00", 300),
+        ];
+        let day = pc_day(&records, &[], &Rules::default(), at("2026-05-04T10:00:00"));
+        let names: Vec<_> = day.apps.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["youtube", "chrome.exe"]);
+    }
+
+    #[test]
+    fn a_day_includes_its_conversations() {
+        let records = [record("code.exe", "", "2026-05-04T09:00:00", 600)];
+        let talk = [span("09:08:00", "09:12:00", State::Distracted)];
+        let day = pc_day(&records, &talk, &Rules::default(), at("2026-05-04T10:00:00"));
+        assert_eq!(day.totals, Split { focused: 480, neutral: 0, distracted: 240 });
+        assert_eq!((day.score, day.talk.distracted, day.apps[0].seconds), (Some(67), 240, 600));
+        let week = trends(&records, &talk, &Rules::default(), at("2026-05-04T10:00:00")).week;
+        assert_eq!((week[6].totals, week[6].score), (day.totals, day.score));
     }
 
     #[test]

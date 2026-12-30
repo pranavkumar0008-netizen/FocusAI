@@ -1,6 +1,6 @@
 # FocusAI
 
-FocusAI is a private focus tracker for Windows, with an Android app that connects to it. It shows where your time goes on both devices, runs a shared focus timer, and learns your patterns from your own history. Everything is stored on your PC.
+FocusAI is a private focus tracker for Windows, with an Android app that connects to it. It gives each PC a focus score that says plainly whether the person there is on track or distracted, and it shows why. Everything is stored on that PC.
 
 ## Install
 
@@ -10,19 +10,29 @@ The first time it opens, FocusAI explains itself, asks whether to turn on monito
 
 ## What it does
 
-- **Today:** your focus, neutral, and distracting time around a 24-hour dial, with the phone on the inner ring.
-- **Focus:** 25, 45, or 60 minute sessions, 5 minute breaks, and a full-screen view.
+- **Today:** a focus score from 0 to 100 with one verdict: on track (70 or more), drifting (40 to 69), or distracted. Below it is what the time went on.
+- **Focus:** 25, 45, or 60 minute sessions judged by apps, by apps and conversation, or by conversation alone. Each finished session keeps its score.
+- **Coach:** a separate agent that reads apps, conversations and sessions together, sums up today or the last 7 days, compares it with before, and gives up to three pieces of advice with the reason for each.
 - **Insights:** the last week, your best hours, usual stretches, and an outlook based only on your history.
 - **Apps and sites:** choose what counts as focus. Changes apply to past activity too.
 - **Phone:** pair an Android phone by scanning a code.
-- **Voice check-in:** speech is turned into text on the PC with Whisper.
 - **Suggestions:** a Windows notification when a break, or a return to focus, looks useful.
+
+## The focus score
+
+The score is the share of time spent on focus. Neutral time counts half and distracting time counts nothing, so sort any unknown work apps in **Apps & sites** to make it fair.
+
+In a voice session the microphone is on until the session ends. Whisper turns speech into words, and a small language model judges whether they are about work or chit-chat. Chit-chat counts as distracted, and work talk counts as focus unless a distracting app is in front. Talk that isn't clearly either changes nothing. A result appears up to about half a minute after people speak.
+
+It understands English only, it makes mistakes, and it can't tell who is speaking, so treat the score as a prompt for a conversation rather than proof. Tell everyone near the microphone before using it: recording conversations at work without consent is against the law in many places.
+
+To teach it your team's vocabulary, add sentences to `src-tauri/src/conversation_examples.txt` and build again.
 
 ## How it is built
 
 | Part | Technology | Folder |
 | --- | --- | --- |
-| Desktop app | Rust with Tauri 2, SQLite, whisper.cpp | `src-tauri` |
+| Desktop app | Rust with Tauri 2, SQLite, whisper.cpp, Candle | `src-tauri` |
 | Interface | React, TypeScript, Vite, Motion | `frontend` |
 | Android app | Kotlin, Jetpack Compose | `mobile` |
 | Optional Chrome extension | Manifest V3 | `browser_extension` |
@@ -32,9 +42,10 @@ Inside `src-tauri/src`:
 - `sensor.rs` reads the app in front and how long the PC has been idle.
 - `engine.rs` turns that into activity, sessions, and suggestions, once a second.
 - `classify.rs`, `history.rs`, and `coach.rs` hold the rules, the statistics, and the timing of suggestions. They have no side effects, so they are easy to test.
+- `agent.rs` is the coach. It works everything out from the records with fixed rules, so it costs nothing, needs no internet, and can't make things up. It sees how long conversations were about work or chit-chat, not what was said.
 - `db.rs` stores everything. `commands.rs` is what the interface can call.
 - `phone.rs` serves the Android app, and `browser.rs` serves the Chrome extension.
-- `speech.rs` records and transcribes; `voice.rs` summarises the text.
+- `speech.rs` listens during voice sessions, and `conversation.rs` judges what was said.
 
 The interface's data types in `frontend/src/bindings` are generated from the Rust types by `cargo test`. Commit them when they change.
 
@@ -47,7 +58,7 @@ packaging\build_desktop.ps1        # test, then build release\FocusAI-Setup.exe
 packaging\build_desktop.ps1 -Dev   # open the app with live reloading
 ```
 
-The first build downloads the 57 MB speech model. Build files go to `%LOCALAPPDATA%\FocusAI-build`, because OneDrive locks files in the project folder.
+The first build downloads two models, 57 MB for speech and 91 MB for judging conversations. Build files go to `%LOCALAPPDATA%\FocusAI-build`, because OneDrive locks files in the project folder.
 
 Run the checks separately with:
 
@@ -80,9 +91,9 @@ In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unp
 
 ## Privacy
 
-- Stored in `%LOCALAPPDATA%\FocusAI\focusai.db`: app names, window titles, times, focus sessions, your categories, and synced phone usage.
+- Stored in `%LOCALAPPDATA%\FocusAI\focusai.db`: app names, window titles, times, focus sessions, what conversations counted as, your categories, and synced phone usage.
 - FocusAI asks Windows how long ago the PC was last used. It doesn't watch the keyboard or mouse.
-- Audio stays in memory and is dropped once it becomes text. The text is not saved.
+- The microphone is on only during a voice session. Audio and words stay in memory on this PC and are dropped once judged. Only the times, and whether the talk was work, chit-chat, or unclear, are saved.
 - Exports are JSON files saved to Downloads. They leave out window titles.
 - Activity is deleted after 90 days by default. Settings offers 30, 90, 180, or 365 days, and a button that deletes it all. Focus sessions are kept.
 

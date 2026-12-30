@@ -3,4 +3,12 @@ import type { AppTime } from "./AppTime";
 import type { Segment } from "./Segment";
 import type { Split } from "./Split";
 
-export type PcDay = { totals: Split, segments: Array<Segment>, apps: Array<AppTime>, longest_focus: number, };
+export type PcDay = { 
+/**
+ * Apps and conversations together.
+ */
+totals: Split, score: number | null, 
+/**
+ * Conversations alone: about work, unclear, and chit-chat.
+ */
+talk: Split, segments: Array<Segment>, apps: Array<AppTime>, longest_focus: number, };

@@ -1,9 +1,11 @@
 //! FocusAI for Windows: a private record of where your time goes.
 
+mod agent;
 mod browser;
 mod classify;
 mod coach;
 mod commands;
+mod conversation;
 mod db;
 mod engine;
 mod history;
@@ -12,7 +14,6 @@ mod sensor;
 mod speech;
 mod startup;
 mod time;
-mod voice;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,9 +30,10 @@ use tauri_plugin_notification::NotificationExt;
 use crate::db::{Db, SessionKind};
 use crate::engine::{Engine, Notice};
 use crate::phone::PhoneSync;
-use crate::speech::Speech;
+use crate::speech::{Models, Speech};
 
-const MODEL: &str = "ggml-base.en-q5_1.bin";
+const SPEECH_MODEL: &str = "ggml-base.en-q5_1.bin";
+const CONVERSATION_MODEL: &str = "conversation";
 
 /// A random 256-bit value, safe to use in a URL.
 fn secret() -> String {
@@ -80,6 +82,7 @@ fn watch(app: AppHandle, engine: Arc<Engine>, closing: Arc<AtomicBool>) {
             Ok(notices) => notices.iter().for_each(|notice| notify(&app, notice)),
             Err(cause) => tracing::error!("Activity could not be recorded: {cause}"),
         }
+        app.state::<Speech>().follow(engine.listens());
         let live = engine.live();
         if last.as_ref() != Some(&live) {
             let _ = app.emit("live", &live);
@@ -126,10 +129,16 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn speech_model(app: &AppHandle) -> Option<PathBuf> {
-    let chosen = std::env::var_os("FOCUSAI_SPEECH_MODEL").map(PathBuf::from);
-    let bundled = app.path().resolve(format!("models/{MODEL}"), BaseDirectory::Resource).ok();
-    chosen.into_iter().chain(bundled).find(|path| path.is_file())
+fn models(app: &AppHandle) -> Option<Models> {
+    let find = |variable: &str, name: &str| -> Option<PathBuf> {
+        let chosen = std::env::var_os(variable).map(PathBuf::from);
+        let bundled = app.path().resolve(format!("models/{name}"), BaseDirectory::Resource).ok();
+        chosen.into_iter().chain(bundled).find(|path| path.exists())
+    };
+    Some(Models {
+        speech: find("FOCUSAI_SPEECH_MODEL", SPEECH_MODEL)?,
+        conversation: find("FOCUSAI_CONVERSATION_MODEL", CONVERSATION_MODEL)?,
+    })
 }
 
 fn start_logging(directory: &std::path::Path) {
@@ -158,7 +167,7 @@ fn set_up(app: &AppHandle, closing: Arc<AtomicBool>) -> Result<(), Box<dyn std::
     let sync = Arc::new(PhoneSync::new(engine.clone()));
     app.manage(engine.clone());
     app.manage(sync.clone());
-    app.manage(Speech::new(speech_model(app)));
+    app.manage(Speech::new(models(app), engine.clone()));
 
     tauri::async_runtime::spawn(browser::serve(engine.clone()));
     if engine.db.setting("phone_sync")?.as_deref() == Some("on") {
@@ -196,6 +205,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::live,
             commands::day,
+            commands::report,
             commands::insights,
             commands::recent,
             commands::sessions,
@@ -216,11 +226,7 @@ pub fn run() {
             commands::pair_phone,
             commands::remove_phone,
             commands::voice_available,
-            commands::voice_start,
             commands::voice_level,
-            commands::voice_stop,
-            commands::voice_cancel,
-            commands::voice_analyse,
         ])
         .setup(move |app| set_up(app.handle(), closing))
         // Closing the window keeps FocusAI running in the tray.

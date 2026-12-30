@@ -4,8 +4,10 @@ import { useEffect, useRef } from "react";
 import type { Session } from "../bindings/Session";
 import type { Timer } from "../hooks/useLive.ts";
 import { formatClock, secondsLeft } from "../lib/format.ts";
+import { VERDICTS, verdictOf } from "../lib/score.ts";
 import { Countdown } from "./Numbers.tsx";
 import { Button } from "./ui.tsx";
+import { VoiceMeter } from "./VoiceMeter.tsx";
 
 const SPRING = { type: "spring", stiffness: 70, damping: 16 } as const;
 
@@ -13,6 +15,9 @@ const SPRING = { type: "spring", stiffness: 70, damping: 16 } as const;
 export function FocusMode({ session, timer, now, onClose }: { session: Session; timer: Timer; now: number; onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
   const isBreak = session.kind === "break";
+  const { live } = timer;
+  const score = live?.score ?? null;
+  const verdict = verdictOf(score);
   useEffect(() => {
     panel.current?.focus();
     const leave = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
@@ -28,6 +33,12 @@ export function FocusMode({ session, timer, now, onClose }: { session: Session; 
       <motion.div className="focus-copy" initial={{ y: 60, scale: 0.94 }} animate={{ y: 0, scale: 1 }} exit={{ y: -30 }} transition={SPRING}>
         <p>{isBreak ? "Rest your eyes. Look far away." : "One thing at a time."}</p>
         <strong><Countdown seconds={secondsLeft(session.ends_at, now)} /></strong>
+        {!isBreak && live && (
+          <div className="row">
+            <span className={`score-pill ${verdict}`} role="status">{score === null ? "Score appears after a minute" : <>Focus score <b>{score}</b> {VERDICTS[verdict]}</>}</span>
+            <VoiceMeter live={live} />
+          </div>
+        )}
         <div className="row">
           <span>Ends at {formatClock(session.ends_at)}</span>
           <Button kind="glass" disabled={timer.busy} onClick={timer.end}>End {isBreak ? "break" : "session"}</Button>

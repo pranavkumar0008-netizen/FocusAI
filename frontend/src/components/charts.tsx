@@ -7,7 +7,8 @@ import { formatDuration, STATE_LABELS, STATES } from "../lib/format.ts";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const GROW = { type: "spring", stiffness: 90, damping: 16 } as const;
-const describe = (totals: Split) => STATES.map((state) => `${STATE_LABELS[state]} ${formatDuration(totals[state])}`).join(" · ");
+const describe = ({ totals, score }: WeekDay) =>
+  [...(score === null ? [] : [`Focus score ${score}`]), ...STATES.map((state) => `${STATE_LABELS[state]} ${formatDuration(totals[state])}`)].join(" · ");
 
 export function Legend() {
   return (
@@ -44,7 +45,7 @@ export function WeekChart({ days }: { days: WeekDay[] }) {
         </div>
         {days.map((day, index) => (
           <button
-            key={day.date} type="button" className="week-day" aria-label={`${dayName(day, "long")}: ${describe(day.totals)}`}
+            key={day.date} type="button" className="week-day" aria-label={`${dayName(day, "long")}: ${describe(day)}`}
             onMouseEnter={() => setActive(day)} onFocus={() => setActive(day)} onBlur={() => setActive(null)}
           >
             <span className="week-column">
@@ -59,7 +60,7 @@ export function WeekChart({ days }: { days: WeekDay[] }) {
           </button>
         ))}
       </div>
-      <Readout idle="Point at a day to see its times.">{active && `${dayName(active, "long")}: ${describe(active.totals)}`}</Readout>
+      <Readout idle="Point at a day to see its times.">{active && `${dayName(active, "long")}: ${describe(active)}`}</Readout>
     </figure>
   );
 }

@@ -26,15 +26,10 @@ export const formatDateTime = (value: string | null) =>
     ? new Date(value).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
     : "Never";
 
-export function greeting(hour: number) {
-  if (hour < 5) return "Good night";
-  if (hour < 12) return "Good morning";
-  return hour < 17 ? "Good afternoon" : "Good evening";
-}
-
 const KNOWN_APPS: Record<string, string> = {
   code: "VS Code", msedge: "Edge", winword: "Word", powerpnt: "PowerPoint", chrome: "Chrome",
   excel: "Excel", explorer: "File Explorer", windowsterminal: "Terminal", focusai: "FocusAI",
+  youtube: "YouTube", tiktok: "TikTok", linkedin: "LinkedIn", whatsapp: "WhatsApp",
 };
 
 export function friendlyApp(process: string) {

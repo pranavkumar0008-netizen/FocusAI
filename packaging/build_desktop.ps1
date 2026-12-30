@@ -33,6 +33,26 @@ if ((Get-FileHash $model -Algorithm SHA256).Hash -ne "4baf70dd0d7c4247ba2b81fafd
     throw "The speech model is damaged. Delete $model and build again."
 }
 
+# all-MiniLM-L6-v2 (Apache 2.0) tells work talk from chit-chat. Pinned as well.
+$conversation = Join-Path $cache "models\conversation"
+New-Item -ItemType Directory -Force $conversation | Out-Null
+$pinned = [ordered]@{
+    "config.json"       = "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41"
+    "tokenizer.json"    = "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+    "model.safetensors" = "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db"
+}
+foreach ($name in $pinned.Keys) {
+    $file = Join-Path $conversation $name
+    if (-not (Test-Path $file)) {
+        curl.exe -sSL --fail -o $file "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/$name"
+        if ($LASTEXITCODE -ne 0) { throw "The conversation model could not be downloaded." }
+    }
+    if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $pinned[$name]) {
+        throw "The conversation model is damaged. Delete $conversation and build again."
+    }
+}
+$env:FOCUSAI_CONVERSATION_MODEL = $conversation
+
 $tauri = Join-Path $root "frontend\node_modules\.bin\tauri.cmd"
 if (-not (Test-Path $tauri)) { Invoke-Step { npm ci --prefix "$root\frontend" } }
 Push-Location $root
@@ -45,10 +65,15 @@ try {
     # These also write the types that the window shares with Rust.
     # Cargo reads src-tauri\.cargo\config.toml only when it runs in that folder.
     Push-Location src-tauri
-    try { Invoke-Step { cargo test --release } } finally { Pop-Location }
+    try {
+        Invoke-Step { cargo test --release }
+        Invoke-Step { cargo test --release unseen_talk_is_judged -- --ignored }
+    } finally { Pop-Location }
     Invoke-Step { npm test --prefix frontend }
     $config = Join-Path $cache "bundle.json"
-    $resources = @{ bundle = @{ resources = @{ $model = "models/ggml-base.en-q5_1.bin" } } } | ConvertTo-Json -Depth 5
+    $files = @{ $model = "models/ggml-base.en-q5_1.bin" }
+    foreach ($name in $pinned.Keys) { $files[(Join-Path $conversation $name)] = "models/conversation/$name" }
+    $resources = @{ bundle = @{ resources = $files } } | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText($config, $resources)
     Invoke-Step { & $tauri build --config $config }
 } finally { Pop-Location }

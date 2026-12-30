@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatCountdown, formatDuration, friendlyApp, greeting, secondsLeft } from "./format.ts";
+import { formatCountdown, formatDuration, friendlyApp, secondsLeft } from "./format.ts";
+import { distractionsOf, reasonFor, verdictOf } from "./score.ts";
 import { darknessAt, lightAt, sceneMinute, sessionMinute, skyAt } from "./sky.ts";
 import { placeCard, STOPS } from "./tour.ts";
 
@@ -16,9 +17,24 @@ test("a countdown never goes below zero or shows nonsense", () => {
   assert.equal(secondsLeft("not a date", 0), 0);
 });
 
-test("apps and greetings are friendly", () => {
+test("app names are friendly", () => {
   assert.deepEqual(["Code.exe", "spotify.exe", ""].map(friendlyApp), ["VS Code", "Spotify", "Unknown"]);
-  assert.deepEqual([2, 9, 14, 20].map(greeting), ["Good night", "Good morning", "Good afternoon", "Good evening"]);
+});
+
+test("a score gives one plain verdict", () => {
+  assert.deepEqual([100, 70, 69, 40, 39, 0, null].map(verdictOf), ["good", "good", "mixed", "mixed", "bad", "bad", "none"]);
+});
+
+test("the reason names what took the time", () => {
+  const split = (focused: number, neutral: number, distracted: number) => ({ focused, neutral, distracted });
+  const day = {
+    totals: split(3600, 0, 1500), score: 71, talk: split(0, 0, 900), segments: [], longest_focus: 0,
+    apps: [{ name: "code.exe", state: "focused" as const, seconds: 3600 }, { name: "steam.exe", state: "distracted" as const, seconds: 600 }],
+  };
+  assert.deepEqual(distractionsOf(day).map(({ name }) => name), ["Chit-chat", "Steam"]);
+  assert.equal(reasonFor(day), "1h of focus today. 25m was lost to distractions, mostly Chit-chat.");
+  assert.match(reasonFor({ ...day, totals: split(60, 7200, 0), score: 50 }), /neutral, which is half marks/);
+  assert.match(reasonFor({ ...day, score: null }), /after a minute/);
 });
 
 test("the sky has a valid colour every minute and joins up at midnight", () => {
@@ -64,6 +80,6 @@ test("the tour card sits beside its subject and stays in the window", () => {
 });
 
 test("every tour stop is on a page that exists", () => {
-  const pages = ["today", "focus", "insights", "categories", "phone", "voice", "settings"];
+  const pages = ["today", "focus", "coach", "insights", "categories", "phone", "settings"];
   assert.ok(STOPS.every((stop) => pages.includes(stop.page)));
 });

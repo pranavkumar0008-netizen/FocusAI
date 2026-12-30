@@ -1,0 +1,15 @@
+[env]
+# `cargo test` writes the types the window shares with Rust here.
+TS_RS_EXPORT_DIR = { value = "../frontend/src/bindings", relative = false }
+
+# Without these, whisper.cpp is built with no optimisation on Windows and is
+# over ten times slower. AVX2 covers nearly every PC since 2013; "native" would
+# tie the installer to the kind of processor it was built on.
+CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG /MD"
+CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG /MD /EHsc /utf-8"
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"

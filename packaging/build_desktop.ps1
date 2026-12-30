@@ -1,20 +1,29 @@
-# Builds release\FocusAI\FocusAI.exe. Run from anywhere.
-param([switch]$BuildOnly)
+# Tests FocusAI and builds its Windows installer. Run from anywhere.
+#   build_desktop.ps1            test, then build release\FocusAI-Setup.exe
+#   build_desktop.ps1 -Dev       open the app with live reloading instead
+param([switch]$Dev)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$python = Join-Path $root "backend\venv\Scripts\python.exe"
-# OneDrive locks generated folders, so build outside the project and copy the result in.
-$work = Join-Path $env:LOCALAPPDATA "FocusAI-build\desktop"
-$target = Join-Path $root "release\FocusAI"
-New-Item -ItemType Directory -Force $work | Out-Null
+$cache = Join-Path $env:LOCALAPPDATA "FocusAI-build"
 
 function Invoke-Step([scriptblock]$Command) {
     & $Command
     if ($LASTEXITCODE -ne 0) { throw "Build step failed with exit code $LASTEXITCODE." }
 }
 
+# OneDrive locks generated folders, so build outside the project.
+$env:CARGO_TARGET_DIR = Join-Path $cache "rust"
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+
+# The speech library needs CMake and clang from the C++ Build Tools.
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $vswhere)) { throw "Install the Microsoft C++ Build Tools first. See README.md." }
+$tools = & $vswhere -latest -products * -property installationPath
+$env:PATH = "$tools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;$env:PATH"
+if (-not $env:LIBCLANG_PATH) { $env:LIBCLANG_PATH = "$tools\VC\Tools\Llvm\x64\bin" }
+
 # Whisper base.en (MIT licence), pinned so every build ships the same model.
-$model = Join-Path $env:LOCALAPPDATA "FocusAI-build\models\ggml-base.en-q5_1.bin"
+$model = Join-Path $cache "models\ggml-base.en-q5_1.bin"
 if (-not (Test-Path $model)) {
     New-Item -ItemType Directory -Force (Split-Path $model) | Out-Null
     curl.exe -sSL --fail -o $model "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin"
@@ -24,23 +33,27 @@ if ((Get-FileHash $model -Algorithm SHA256).Hash -ne "4baf70dd0d7c4247ba2b81fafd
     throw "The speech model is damaged. Delete $model and build again."
 }
 
-Push-Location (Join-Path $root "frontend")
-try { Invoke-Step { npm run build } } finally { Pop-Location }
-
-Push-Location (Join-Path $root "backend")
+$tauri = Join-Path $root "frontend\node_modules\.bin\tauri.cmd"
+if (-not (Test-Path $tauri)) { Invoke-Step { npm ci --prefix "$root\frontend" } }
+Push-Location $root
 try {
-    Invoke-Step { & $python -c "import sys, desktop; desktop.tray_image().resize((256, 256)).save(sys.argv[1], sizes=[(16,16),(32,32),(48,48),(256,256)])" "$work\FocusAI.ico" }
-    Invoke-Step {
-        & $python -m PyInstaller desktop.py --name FocusAI --windowed --noconfirm --clean `
-            --icon "$work\FocusAI.ico" --distpath "$work\dist" --workpath $work --specpath $work `
-            --add-data "$root\frontend\dist;frontend\dist" `
-            --add-data "$model;models" `
-            --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 `
-            --hidden-import pystray._win32 --log-level WARN
+    if ($Dev) {
+        $env:FOCUSAI_SPEECH_MODEL = $model
+        Invoke-Step { & $tauri dev }
+        exit 0
     }
+    # These also write the types that the window shares with Rust.
+    # Cargo reads src-tauri\.cargo\config.toml only when it runs in that folder.
+    Push-Location src-tauri
+    try { Invoke-Step { cargo test --release } } finally { Pop-Location }
+    Invoke-Step { npm test --prefix frontend }
+    $config = Join-Path $cache "bundle.json"
+    $resources = @{ bundle = @{ resources = @{ $model = "models/ggml-base.en-q5_1.bin" } } } | ConvertTo-Json -Depth 5
+    [IO.File]::WriteAllText($config, $resources)
+    Invoke-Step { & $tauri build --config $config }
 } finally { Pop-Location }
-if ($BuildOnly) { Write-Host "Built $work\dist\FocusAI\FocusAI.exe"; exit 0 }
-robocopy "$work\dist\FocusAI" $target /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "Could not update $target. Quit FocusAI from the tray and try again." }
-$global:LASTEXITCODE = 0
-Write-Host "Built $root\release\FocusAI\FocusAI.exe"
+
+$setup = Get-ChildItem "$env:CARGO_TARGET_DIR\release\bundle\nsis\*-setup.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
+New-Item -ItemType Directory -Force "$root\release" | Out-Null
+Copy-Item $setup.FullName "$root\release\FocusAI-Setup.exe" -Force
+Write-Host "Built $root\release\FocusAI-Setup.exe"

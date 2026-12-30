@@ -1,27 +1,32 @@
 {
-  "name": "frontend",
+  "name": "focusai",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "tsc && vite build",
     "lint": "oxlint",
-    "test": "node --test src/*.test.js",
-    "preview": "vite preview"
+    "test": "node --test \"src/**/*.test.ts\"",
+    "types": "tsc"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^6.0.2",
     "@fontsource-variable/instrument-sans": "^6.0.0",
+    "@tauri-apps/api": "^2.13.0",
     "lucide-react": "^1.46.0",
+    "motion": "^15.0.3",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "oxlint": "^1.81.0",
+    "typescript": "^7.1.2",
     "vite": "^8.3.7"
   }
 }
